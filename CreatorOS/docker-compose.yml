@@ -1,0 +1,140 @@
+services:
+  postgres:
+    image: postgres:16.8-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-creatoros}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-creatoros_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-creatoros}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-creatoros} -d $${POSTGRES_DB:-creatoros}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  migrate:
+    build:
+      context: ./studio
+      target: prod
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: &studio-env
+      APP_NAME: CreatorOS
+      APP_ENV: ${APP_ENV:-development}
+      APP_KEY: ${APP_KEY}
+      APP_DEBUG: ${APP_DEBUG:-false}
+      APP_URL: ${APP_URL:-http://127.0.0.1:8001}
+      DATABASE_URL: ${DATABASE_URL}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SESSION_DRIVER: database
+      SESSION_SECURE_COOKIE: ${COOKIE_SECURE:-false}
+      CACHE_STORE: database
+      QUEUE_CONNECTION: database
+      DB_QUEUE_TABLE: queue_jobs
+      DB_QUEUE_FAILED_TABLE: failed_queue_jobs
+      API_KEY_PEPPER: ${API_KEY_PEPPER}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-120}
+      RENDER_ARTIFACTS_DIR: /data/renders
+      MEDIA_RUNNER_URL: ${MEDIA_RUNNER_URL:-http://media-runner:9100}
+      MEDIA_RUNNER_SECRET: ${MEDIA_RUNNER_SECRET:-}
+      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
+      TZ: ${TZ:-UTC}
+    command: ["./app", "migrate", "--force"]
+
+  api:
+    build:
+      context: ./studio
+      target: prod
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment: *studio-env
+    command: ["./app", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - render_artifacts:/data/renders
+    ports:
+      - "127.0.0.1:8001:8000"
+
+  worker:
+    build:
+      context: ./studio
+      target: prod
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment: *studio-env
+    command: ["./app", "queue:work", "--sleep=1", "--concurrency=2"]
+    volumes:
+      - render_artifacts:/data/renders
+    healthcheck:
+      disable: true
+
+  scheduler:
+    build:
+      context: ./studio
+      target: prod
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment: *studio-env
+    command: ["./app", "schedule:work"]
+    healthcheck:
+      disable: true
+  media-runner:
+    build:
+      context: ./plugins/media-runner
+      target: prod
+    restart: unless-stopped
+    environment:
+      PORT: "9100"
+      RENDER_ARTIFACTS_DIR: /data/renders
+      MEDIA_RUNNER_SECRET: ${MEDIA_RUNNER_SECRET:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - render_artifacts:/data/renders
+
+  n8n:
+    image: n8nio/n8n:${N8N_VERSION:-1.123.109}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5678:5678"
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:-creatoros}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:-creatoros_dev}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      GENERIC_TIMEZONE: ${TZ:-UTC}
+      TZ: ${TZ:-UTC}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+volumes:
+  postgres_data:
+  n8n_data:
+  render_artifacts:

@@ -1,0 +1,29 @@
+{$CREATOROS_DOMAIN} {
+  encode zstd gzip
+
+  request_body {
+    max_size 10MB
+  }
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    -Server
+  }
+
+  reverse_proxy api:8000 {
+    health_uri /health/live
+    health_interval 15s
+    health_timeout 3s
+  }
+}
+
+{$N8N_DOMAIN} {
+  encode zstd gzip
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    -Server
+  }
+
+  reverse_proxy n8n:5678
+}

@@ -1,0 +1,94 @@
+services:
+  postgres:
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+  api:
+    ports: !reset []
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      SESSION_SECURE_COOKIE: "true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+  scheduler:
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+  media-runner:
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+  worker:
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_ENV: production
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+  n8n:
+    ports: !reset []
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      N8N_SECURE_COOKIE: "true"
+      N8N_HOST: ${N8N_DOMAIN:-localhost}
+      N8N_PROTOCOL: https
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2.9.1-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - n8n
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CREATOROS_DOMAIN: ${CREATOROS_DOMAIN}
+      N8N_DOMAIN: ${N8N_DOMAIN}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+volumes:
+  caddy_data:
+  caddy_config:

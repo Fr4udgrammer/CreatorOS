@@ -1,0 +1,50 @@
+{
+  "name": "CreatorOS — 03 YouTube Channel & Video Analytics Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "creatoros-youtube-sync",
+        "responseMode": "lastNode"
+      },
+      "id": "sync-webhook",
+      "name": "Webhook (youtube.sync_requested)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [180, 260]
+    },
+    {
+      "parameters": {
+        "resource": "channel",
+        "operation": "getAll",
+        "filters": { "mine": true }
+      },
+      "id": "yt-channel",
+      "name": "Fetch YouTube Channel Stats",
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [440, 260]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://api:8000/api/v1/webhooks/n8n",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'youtube.analytics_synced', channel_id: $('Webhook (youtube.sync_requested)').item.json.body.channel_id, channel_stats: { subscriber_count: Number($json.statistics?.subscriberCount || 0), view_count: Number($json.statistics?.viewCount || 0), video_count: Number($json.statistics?.videoCount || 0), title: $json.snippet?.title || '' }, videos: [] }) }}"
+      },
+      "id": "callback-sync",
+      "name": "Send Analytics to CreatorOS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 260]
+    }
+  ],
+  "connections": {
+    "Webhook (youtube.sync_requested)": { "main": [[{ "node": "Fetch YouTube Channel Stats", "type": "main", "index": 0 }]] },
+    "Fetch YouTube Channel Stats": { "main": [[{ "node": "Send Analytics to CreatorOS", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

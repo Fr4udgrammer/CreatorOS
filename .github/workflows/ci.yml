@@ -1,0 +1,82 @@
+name: CreatorOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  studio-quality-and-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.8-alpine
+        env:
+          POSTGRES_USER: creatoros
+          POSTGRES_PASSWORD: creatoros_ci_password
+          POSTGRES_DB: creatoros_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U creatoros -d creatoros_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+    defaults:
+      run:
+        working-directory: CreatorOS/studio
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CreatorOS/studio/go.mod
+          cache-dependency-path: CreatorOS/studio/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: CreatorOS/studio/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Frontend check, types and build
+        run: |
+          npm run check
+          npm run types:check
+          npm run build
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go tests (race) against PostgreSQL 16
+        env:
+          DATABASE_URL: postgres://creatoros:creatoros_ci_password@127.0.0.1:5432/creatoros_test
+        run: go test -race ./...
+
+  compose-and-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configs and build production image
+        working-directory: CreatorOS
+        env:
+          POSTGRES_USER: creatoros
+          POSTGRES_PASSWORD: creatoros_ci_password
+          POSTGRES_DB: creatoros_test
+          DATABASE_URL: postgresql://creatoros:creatoros_ci_password@postgres:5432/creatoros_test
+          APP_KEY: base64:Y2ktdGVzdC1rZXktMzItYnl0ZXMtbG9uZy0xMjM0NTY=
+          API_KEY_PEPPER: ci-test-pepper-secret-at-least-16-chars
+          N8N_ENCRYPTION_KEY: ci-test-n8n-encryption-key-at-least-32-chars
+          OPENAI_API_KEY: ""
+          CREATOROS_DOMAIN: studio.example.com
+          N8N_DOMAIN: n8n.example.com
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
+          docker build --target prod -t creatoros-studio:ci ./studio

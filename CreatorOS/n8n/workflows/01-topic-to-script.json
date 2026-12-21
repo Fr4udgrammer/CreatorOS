@@ -1,0 +1,90 @@
+{
+  "name": "CreatorOS — 01 Topic to Script (Human Gated)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [180, 260]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "ch", "name": "channel_id", "value": "00000000-0000-0000-0000-000000000001", "type": "string" },
+            { "id": "ni", "name": "niche", "value": "AI engineering, open source tools, and tutorials", "type": "string" },
+            { "id": "au", "name": "audience", "value": "Developers and technical founders", "type": "string" },
+            { "id": "ct", "name": "count", "value": 3, "type": "number" }
+          ]
+        }
+      },
+      "id": "set-inputs",
+      "name": "Pipeline Inputs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [400, 260]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://api:8000/api/v1/topics/generate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel_id: $json.channel_id, niche: $json.niche, audience: $json.audience, count: $json.count }) }}"
+      },
+      "id": "enqueue-topics",
+      "name": "Generate Topics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 260]
+    },
+    {
+      "parameters": { "amount": 3, "unit": "seconds" },
+      "id": "wait-poll",
+      "name": "Wait 3s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [860, 260]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000/api/v1/jobs/{{ $json.job.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth"
+      },
+      "id": "poll-job",
+      "name": "Poll Job Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 260]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            { "value1": "={{ $json.job.status }}", "operation": "equals", "value2": "succeeded" }
+          ]
+        }
+      },
+      "id": "is-done",
+      "name": "Job Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1300, 260]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Pipeline Inputs", "type": "main", "index": 0 }]] },
+    "Pipeline Inputs": { "main": [[{ "node": "Generate Topics", "type": "main", "index": 0 }]] },
+    "Generate Topics": { "main": [[{ "node": "Wait 3s", "type": "main", "index": 0 }]] },
+    "Wait 3s": { "main": [[{ "node": "Poll Job Status", "type": "main", "index": 0 }]] },
+    "Poll Job Status": { "main": [[{ "node": "Job Succeeded?", "type": "main", "index": 0 }]] },
+    "Job Succeeded?": { "main": [[], [{ "node": "Wait 3s", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

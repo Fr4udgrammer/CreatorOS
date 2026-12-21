@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f5f6">
+  <title>CreatorOS — Studio</title>
+  <link rel="stylesheet" href="./styles.css?v=20261215c">
+  <script src="./app.js?v=20261215c" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="CreatorOS Studio home">
+      <span class="brand-mark" aria-hidden="true">C</span>
+      <span class="brand-name">Creator<span class="brand-light">OS</span></span>
+      <span class="brand-tag">Studio</span>
+    </a>
+    <div class="topbar-right">
+      <button id="openProvidersButton" class="button button-quiet" type="button" hidden>AI Keys</button>
+      <button id="openChannelsButton" class="button button-quiet" type="button" hidden>Channels</button>
+      <button id="openOpsButton" class="button button-quiet" type="button" hidden>Ops &amp; Admin</button>
+      <span id="connectionState" class="connection" role="status" aria-live="polite">Signed out</span>
+      <button id="disconnectButton" class="button button-quiet" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="pipeline-bar" aria-label="Workflow status">
+      <div class="pipeline-heading">
+        <h1 class="studio-title">Idea to production plan</h1>
+        <p id="pipelineSummary" class="pipeline-summary">Sign in to generate ideas, verify research, review scripts, and track asset licenses.</p>
+      </div>
+      <div class="stepper-wrap">
+        <span id="mobileStepReadout" class="mobile-step-readout" aria-live="polite">Step 1 of 5 · Ideas</span>
+        <ol id="stepTrack" class="step-track" aria-label="Workflow stages (read-only progress)">
+          <li class="step active" data-step="1"><span class="step-num">01</span><span class="step-name">Ideas</span></li>
+          <li class="step" data-step="2"><span class="step-num">02</span><span class="step-name">Research</span></li>
+          <li class="step" data-step="3"><span class="step-num">03</span><span class="step-name">Script</span></li>
+          <li class="step" data-step="4"><span class="step-num">04</span><span class="step-name">Review</span></li>
+          <li class="step" data-step="5"><span class="step-num">05</span><span class="step-name">Production</span></li>
+        </ol>
+      </div>
+    </section>
+
+    <div id="aiProgressBanner" class="progress-banner" role="status" aria-live="polite" hidden>
+      <div class="progress-banner-info">
+        <svg class="spin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M21 12a9 9 0 1 1-6.219-8.56" stroke-linecap="round"/>
+        </svg>
+        <span id="aiProgressText">Running AI job…</span>
+        <span id="aiElapsed" class="elapsed">0s</span>
+      </div>
+      <button id="cancelAiButton" class="button button-outline" type="button">Cancel job</button>
+    </div>
+
+    <div class="workspace-grid">
+      <aside class="sidebar" aria-label="Workspace controls">
+        <section id="accessPanel" class="panel access-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Sign in</h2>
+              <p class="panel-sub">Workspace account</p>
+            </div>
+          </div>
+          <form id="loginForm" novalidate>
+            <label for="loginEmail">Email</label>
+            <input id="loginEmail" type="email" autocomplete="username" placeholder="you@studio.com" required>
+            <label for="loginPassword">Password</label>
+            <div class="password-row">
+              <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+              <button id="togglePasswordButton" class="button button-quiet button-icon" type="button" aria-label="Show password" aria-pressed="false" title="Show password">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+                  <circle cx="12" cy="12" r="3"/>
+                </svg>
+              </button>
+            </div>
+            <p id="connectError" class="field-error" role="alert" hidden></p>
+            <button id="connectButton" class="button button-dark button-wide" type="submit">
+              <span class="btn-label">Sign in</span>
+            </button>
+          </form>
+          <p class="microcopy">Accounts are provisioned by your workspace administrator via CLI or Ops &amp; Admin.</p>
+        </section>
+
+        <section class="panel channel-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Channel</h2>
+              <p class="panel-sub">Active content context</p>
+            </div>
+          </div>
+          <label for="channelSelect">Workspace channel</label>
+          <select id="channelSelect" disabled><option value="">Sign in to load channels</option></select>
+          <div class="channel-note">
+            <span class="channel-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                <rect x="3" y="5" width="18" height="14" rx="3"/>
+                <polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none"/>
+              </svg>
+            </span>
+            <span id="channelHint">Channel language and niche appear after signing in.</span>
+          </div>
+        </section>
+
+        <section id="aiProviderPanel" class="panel provider-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>AI Model</h2>
+              <p class="panel-sub">Active generation engine</p>
+            </div>
+            <button id="manageProvidersButton" class="button button-quiet" type="button" disabled>Keys</button>
+          </div>
+          <label for="aiProviderSelect">Provider &amp; model</label>
+          <select id="aiProviderSelect" disabled><option value="">Sign in to configure AI</option></select>
+          <p id="aiProviderHint" class="microcopy">Add OpenAI, Gemini, Claude, Ollama, or OpenAI-compatible keys.</p>
+        </section>
+
+        <section class="panel generate-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Find an idea</h2>
+              <p class="panel-sub">Generate topic candidates</p>
+            </div>
+          </div>
+          <form id="topicForm" novalidate>
+            <fieldset id="topicFormFields" class="form-fieldset" disabled>
+              <label for="niche">Channel niche</label>
+              <textarea id="niche" rows="3" minlength="3" maxlength="300" required>Technology, science and business explainers</textarea>
+              <label for="audience">Target audience</label>
+              <input id="audience" maxlength="300" value="Curious English-speaking adults">
+              <label for="count">Number of ideas</label>
+              <select id="count">
+                <option value="3">3 ideas</option>
+                <option value="5" selected>5 ideas</option>
+                <option value="8">8 ideas</option>
+              </select>
+              <p id="topicFormError" class="field-error" role="alert" hidden></p>
+              <button id="generateButton" class="button button-accent button-wide" type="submit">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <path d="M12 3v4m0 10v4M3 12h4m10 0h4m-2.6-6.4-2.8 2.8m-7.2 7.2-2.8 2.8m0-12.8 2.8 2.8m7.2 7.2 2.8 2.8" stroke-linecap="round"/>
+                </svg>
+                <span class="btn-label">Generate ideas</span>
+              </button>
+            </fieldset>
+          </form>
+        </section>
+
+        <p class="sidebar-foot">Web research cites pages consulted by the model, not independent verification. Confirm each claim against primary sources before production.</p>
+      </aside>
+
+      <section id="boardColumn" class="board-column" aria-label="Topic board">
+        <section class="panel ideas-panel">
+          <div class="section-heading">
+            <h2>Topic candidates <span id="topicCount" class="count-badge">0</span></h2>
+            <div class="board-controls">
+              <select id="topicView" aria-label="Topic board view" disabled>
+                <option value="active">Active</option>
+                <option value="archived">Archived</option>
+                <option value="all">All</option>
+              </select>
+              <button id="refreshTopics" class="button button-quiet" type="button" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M3 3v5h5" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M16 16h5v5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span class="btn-label">Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="board-filters">
+            <input id="topicSearch" type="search" placeholder="Search title or angle…" aria-label="Search topic candidates" disabled>
+            <div class="board-filter-row">
+              <select id="stageFilter" aria-label="Filter by workflow stage" disabled>
+                <option value="all">All stages</option>
+                <option value="idea">Idea</option>
+                <option value="researched">Researched</option>
+                <option value="scripted">Scripted</option>
+              </select>
+              <select id="topicSort" aria-label="Sort topic candidates" disabled>
+                <option value="newest">Newest first</option>
+                <option value="score_desc">Highest score</option>
+              </select>
+              <button id="batchModeButton" class="button button-quiet" type="button" aria-pressed="false" disabled>Bulk select</button>
+            </div>
+          </div>
+
+          <div id="batchBar" class="batch-bar" hidden>
+            <span id="batchCount" class="batch-count">0 selected</span>
+            <div class="batch-actions">
+              <button id="batchSelectAllButton" class="button button-quiet" type="button">Select all</button>
+              <button id="batchArchiveButton" class="button button-outline" type="button">Archive</button>
+              <button id="batchRestoreButton" class="button button-outline" type="button" hidden>Restore</button>
+              <button id="batchCancelButton" class="button button-quiet" type="button">Done</button>
+            </div>
+          </div>
+
+          <div id="topicList" class="topic-list" role="region" aria-label="Topic candidate list">
+            <div class="empty-state">
+              <span class="empty-orbit" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                  <path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2v.3h6v-.3c0-.8.4-1.5 1-2A7 7 0 0 0 12 2Z" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <h3>Sign in to view your topic board</h3>
+              <p>Sign in with your workspace email and password on the left to manage ideas, research, and scripts.</p>
+            </div>
+          </div>
+
+          <div id="topicPagination" class="pagination-bar" hidden>
+            <button id="prevPageButton" class="button button-quiet" type="button">Previous</button>
+            <span id="paginationInfo" class="pagination-info"></span>
+            <button id="nextPageButton" class="button button-quiet" type="button">Next</button>
+          </div>
+        </section>
+      </section>
+
+      <section id="detailPanel" class="panel detail-panel" tabindex="-1" aria-label="Selected topic detail">
+        <div id="detailEmptyState" class="detail-empty">
+          <span class="empty-orbit" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+              <rect x="3" y="4" width="18" height="16" rx="2"/>
+              <path d="M7 9h10M7 13h7M7 17h4" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <h2>Select a topic to open its workspace</h2>
+          <p>Research briefs, cited sources, script drafts, review decisions, and scene asset plans open here alongside your board.</p>
+        </div>
+        <div id="detailContent"></div>
+      </section>
+    </div>
+
+    <footer>
+      <span>CreatorOS Studio</span>
+      <span class="footer-links">
+        <span>Production Editorial Workbench</span>
+        <span id="footerPrincipal"></span>
+      </span>
+    </footer>
+  </main>
+
+  <dialog id="channelDialog" class="studio-dialog" aria-labelledby="channelDialogTitle">
+    <div class="dialog-header">
+      <h2 id="channelDialogTitle">Workspace channels</h2>
+      <button id="closeChannelDialog" class="button button-quiet" type="button">Close</button>
+    </div>
+    <div class="dialog-body">
+      <div id="channelListContainer" class="dialog-list"></div>
+      <form id="channelForm" class="dialog-form" novalidate>
+        <h3 id="channelFormTitle">Create new channel</h3>
+        <input id="channelEditId" type="hidden" value="">
+        <label for="channelNameInput">Channel name</label>
+        <input id="channelNameInput" required minlength="2" maxlength="160" placeholder="e.g. Science Deep Dives">
+        <label for="channelLangInput">Language code</label>
+        <input id="channelLangInput" required minlength="2" maxlength="12" value="en">
+        <label for="channelNicheInput">Niche</label>
+        <textarea id="channelNicheInput" rows="2" required minlength="3" maxlength="300"></textarea>
+        <label for="channelAudienceInput">Target audience</label>
+        <input id="channelAudienceInput" maxlength="300">
+        <label for="channelStyleInput">Editorial style guide (optional)</label>
+        <textarea id="channelStyleInput" rows="3" maxlength="4000" placeholder="Tone, pacing, banned tropes, format preferences…"></textarea>
+        <p id="channelFormError" class="field-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="resetChannelFormBtn" class="button button-quiet" type="button">New channel</button>
+          <button id="saveChannelBtn" class="button button-accent" type="submit">Save channel</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="providersDialog" class="studio-dialog studio-dialog-wide" aria-labelledby="providersDialogTitle">
+    <div class="dialog-header">
+      <h2 id="providersDialogTitle">AI Providers &amp; API Keys</h2>
+      <button id="closeProvidersDialog" class="button button-quiet" type="button">Close</button>
+    </div>
+    <div class="dialog-body">
+      <p class="microcopy">Keys are encrypted before storage and never returned in full. Choose OpenAI, Google Gemini, Anthropic Claude, local Ollama, or any OpenAI-compatible API.</p>
+      <div id="providersListContainer" class="dialog-list"></div>
+      <form id="providerForm" class="dialog-form" novalidate>
+        <h3 id="providerFormTitle">Add AI provider</h3>
+        <input id="providerEditId" type="hidden" value="">
+        <div class="asset-form-grid">
+          <label class="asset-field">
+            <span>Provider <span class="req-mark">*</span></span>
+            <select id="providerTypeSelect" required>
+              <option value="openai">OpenAI</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="anthropic">Anthropic Claude</option>
+              <option value="ollama">Ollama (Local)</option>
+              <option value="openai_compatible">OpenAI-Compatible (OpenRouter / Groq / LM Studio)</option>
+            </select>
+          </label>
+          <label class="asset-field">
+            <span>Display name <span class="req-mark">*</span></span>
+            <input id="providerDisplayName" required minlength="2" maxlength="100" placeholder="e.g. My Gemini Flash">
+          </label>
+          <div class="asset-field asset-field-combobox">
+            <label for="providerModelInput" class="asset-field-label">Model name <span class="req-mark">*</span></label>
+            <div class="model-combobox" id="providerModelCombobox">
+              <input
+                id="providerModelInput"
+                type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="false"
+                aria-controls="providerModelMenu"
+                autocomplete="off"
+                required
+                maxlength="160"
+                placeholder="Select or type a model name"
+              >
+              <button
+                id="providerModelFetchBtn"
+                class="model-combo-btn"
+                type="button"
+                title="Load live models from provider"
+                aria-label="Load live models from provider"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+                  <path d="M21 3v6h-6"/>
+                </svg>
+              </button>
+              <button
+                id="providerModelToggleBtn"
+                class="model-combo-btn"
+                type="button"
+                title="Show model list"
+                aria-label="Show model list"
+                aria-expanded="false"
+                aria-controls="providerModelMenu"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"/>
+                </svg>
+              </button>
+              <div id="providerModelMenu" class="model-menu" role="listbox" hidden></div>
+            </div>
+          </div>
+          <label class="asset-field" id="providerBaseUrlWrap">
+            <span>Base URL</span>
+            <input id="providerBaseUrlInput" type="url" maxlength="500" placeholder="http://host.docker.internal:11434">
+          </label>
+        </div>
+        <div id="providerApiKeyWrap">
+          <label for="providerApiKeyInput">API key <span id="providerKeyRequiredMark" class="req-mark">*</span></label>
+          <div class="password-row">
+            <input id="providerApiKeyInput" type="password" autocomplete="off" maxlength="500" placeholder="Paste your provider API key">
+            <button id="toggleProviderKeyBtn" class="button button-quiet button-icon" type="button" aria-label="Show API key" aria-pressed="false" title="Show API key">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+          <p id="providerKeyHintText" class="microcopy">Stored encrypted at rest. Leave blank when editing to keep your existing key.</p>
+        </div>
+        <label class="checkbox-inline">
+          <input id="providerDefaultCheck" type="checkbox" checked>
+          <span>Use as default workspace AI model</span>
+        </label>
+        <p id="providerFormError" class="field-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="resetProviderFormBtn" class="button button-quiet" type="button">New provider</button>
+          <button id="saveProviderBtn" class="button button-accent" type="submit">Save provider</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="opsDialog" class="studio-dialog studio-dialog-wide" aria-labelledby="opsDialogTitle">
+    <div class="dialog-header">
+      <h2 id="opsDialogTitle">Operations &amp; Admin</h2>
+      <button id="closeOpsDialog" class="button button-quiet" type="button">Close</button>
+    </div>
+    <div class="dialog-tabs" role="tablist">
+      <button class="tab-btn active" type="button" data-tab="jobs" role="tab" aria-selected="true">Jobs &amp; AI Runs</button>
+      <button class="tab-btn" type="button" data-tab="audit" role="tab" aria-selected="false">Audit Log</button>
+      <button id="adminUsersTabBtn" class="tab-btn" type="button" data-tab="users" role="tab" aria-selected="false" hidden>Team Users</button>
+      <button id="adminKeysTabBtn" class="tab-btn" type="button" data-tab="keys" role="tab" aria-selected="false" hidden>API Keys (n8n)</button>
+    </div>
+    <div id="opsDialogBody" class="dialog-body"></div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toastMessage"></span>
+    <button id="toastAction" class="toast-action" type="button" hidden></button>
+    <button id="toastClose" class="toast-close" type="button" aria-label="Dismiss notification">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M18 6 6 18M6 6l12 12" stroke-linecap="round"/>
+      </svg>
+    </button>
+  </div>
+</body>
+</html>

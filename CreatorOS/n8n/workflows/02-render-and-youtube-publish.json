@@ -1,0 +1,75 @@
+{
+  "name": "CreatorOS — 02 Render Download & YouTube Draft Upload",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "creatoros-youtube-publish",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook (youtube.publish_requested)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [180, 280]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=http://api:8000{{ $json.body.data.media_api_path }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": { "response": { "responseFormat": "file" } }
+        }
+      },
+      "id": "fetch-media",
+      "name": "Download Rendered MP4",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 280]
+    },
+    {
+      "parameters": {
+        "resource": "video",
+        "operation": "upload",
+        "title": "={{ $('Webhook (youtube.publish_requested)').item.json.body.data.title }}",
+        "regionCode": "US",
+        "categoryId": "28",
+        "binaryPropertyName": "data",
+        "options": {
+          "description": "={{ $('Webhook (youtube.publish_requested)').item.json.body.data.description }}",
+          "privacyStatus": "={{ $('Webhook (youtube.publish_requested)').item.json.body.data.privacy_status || 'private' }}"
+        }
+      },
+      "id": "youtube-upload",
+      "name": "YouTube Upload (OAuth2)",
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [700, 280]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://api:8000/api/v1/webhooks/n8n",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'youtube.published', youtube_record_id: $('Webhook (youtube.publish_requested)').item.json.body.data.youtube_record_id, project_id: $('Webhook (youtube.publish_requested)').item.json.body.data.project_id, channel_id: $('Webhook (youtube.publish_requested)').item.json.body.channel_id, youtube_video_id: $json.id || '', url: $json.id ? 'https://www.youtube.com/watch?v=' + $json.id : '', privacy_status: $('Webhook (youtube.publish_requested)').item.json.body.data.privacy_status || 'private', status: 'uploaded' }) }}"
+      },
+      "id": "callback-creatoros",
+      "name": "Notify CreatorOS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 280]
+    }
+  ],
+  "connections": {
+    "Webhook (youtube.publish_requested)": { "main": [[{ "node": "Download Rendered MP4", "type": "main", "index": 0 }]] },
+    "Download Rendered MP4": { "main": [[{ "node": "YouTube Upload (OAuth2)", "type": "main", "index": 0 }]] },
+    "YouTube Upload (OAuth2)": { "main": [[{ "node": "Notify CreatorOS", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
