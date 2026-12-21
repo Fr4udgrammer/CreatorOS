@@ -4,6 +4,8 @@ import {
     ArrowLeft,
     BookOpen,
     CheckCircle2,
+    ChevronDown,
+    ChevronUp,
     ExternalLink,
     FileText,
     Flag,
@@ -17,6 +19,7 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ProductionPanel } from '../../components/ProductionPanel';
 import { ScriptPanel } from '../../components/ScriptPanel';
 import { StatusChip } from '../../components/StatusChip';
+import { TrendingIdeasPicker } from '../../components/TrendingIdeasPicker';
 import StudioLayout from '../../layouts/StudioLayout';
 import { csrfHeaders } from '../../lib/csrf';
 import type {
@@ -94,6 +97,9 @@ export default function StudioIndex({
     const [elapsedSec, setElapsedSec] = useState(0);
     const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
     const [ytIngestUrl, setYtIngestUrl] = useState('');
+    const [workbenchTab, setWorkbenchTab] = useState<'all' | 'research' | 'script' | 'production'>('all');
+    const [showGenerator, setShowGenerator] = useState(false);
+    const [showFullResearch, setShowFullResearch] = useState(false);
     const searchTimerRef = useRef<number | null>(null);
 
     const genForm = useForm({
@@ -123,6 +129,11 @@ export default function StudioIndex({
     useEffect(() => {
         setSelectedBatch(new Set());
     }, [selected_channel_id, filters.view]);
+
+    useEffect(() => {
+        setShowFullResearch(false);
+        setWorkbenchTab('all');
+    }, [selected_detail?.topic?.id]);
 
     // Real-time Server-Sent Events stream for active AI jobs
     useEffect(() => {
@@ -291,32 +302,54 @@ export default function StudioIndex({
             <Head title="Workbench — CreatorOS Studio" />
 
             {/* Pipeline Stepper */}
-            <section className="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-line bg-surface px-5 py-3.5">
-                <div>
-                    <h1 className="text-[17px] font-bold tracking-tight text-ink">Idea to production plan</h1>
+            <section className="mb-4 flex flex-col gap-3 rounded-2xl border border-line bg-surface px-4 py-3 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+                <div className="min-w-0">
+                    <h1 className="text-[16px] font-bold tracking-tight text-ink sm:text-[17px]">
+                        Idea to production plan
+                    </h1>
                     <p className="text-[12px] text-muted">
                         Human-gated editorial pipeline · Web citations &amp; asset licenses verified before render
                     </p>
                 </div>
 
-                <ol className="flex flex-wrap items-center gap-1.5" aria-label="Workflow stages">
+                <ol className="slim-scroll flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0" aria-label="Workflow stages">
                     {STEP_NAMES.map((name, idx) => {
                         const stepNum = idx + 1;
                         const active = stepNum === activeStep;
                         const done = stepNum < activeStep;
+                        const targetTab =
+                            stepNum === 2
+                                ? 'research'
+                                : stepNum === 3 || stepNum === 4
+                                  ? 'script'
+                                  : stepNum === 5
+                                    ? 'production'
+                                    : null;
+                        const clickable = Boolean(selected_detail && targetTab);
                         return (
-                            <li
-                                key={name}
-                                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-medium ${
-                                    active
-                                        ? 'border-forest bg-soft-forest font-semibold text-forest-dark'
-                                        : done
-                                          ? 'border-line bg-surface-subtle text-ink'
-                                          : 'border-transparent bg-surface-muted/60 text-muted'
-                                }`}
-                            >
-                                <span className="font-mono text-[10px]">0{stepNum}</span>
-                                <span>{name}</span>
+                            <li key={name} className="shrink-0">
+                                <button
+                                    type="button"
+                                    disabled={!clickable}
+                                    onClick={() => {
+                                        if (targetTab) {
+                                            setWorkbenchTab(targetTab);
+                                            document
+                                                .getElementById('detailPanel')
+                                                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                        }
+                                    }}
+                                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors disabled:cursor-default ${
+                                        active
+                                            ? 'border-forest bg-soft-forest font-semibold text-forest-dark'
+                                            : done
+                                              ? 'border-line bg-surface-subtle text-ink hover:border-line-strong'
+                                              : 'border-transparent bg-surface-muted/60 text-muted hover:text-ink'
+                                    }`}
+                                >
+                                    <span className="font-mono text-[10px]">0{stepNum}</span>
+                                    <span>{name}</span>
+                                </button>
                             </li>
                         );
                     })}
@@ -373,9 +406,14 @@ export default function StudioIndex({
                 </div>
             )}
 
-            <div className="grid items-start gap-5 lg:grid-cols-[290px_340px_1fr]">
-                {/* Left Sidebar: Channel + Provider + Topic Generator */}
-                <aside className="space-y-4">
+            <div className="grid items-start gap-4 lg:grid-cols-[300px_minmax(0,1fr)] xl:grid-cols-[264px_310px_minmax(0,1fr)] xl:gap-5 2xl:grid-cols-[280px_348px_minmax(0,1fr)]">
+                {/* Left Sidebar: Channel + Provider + Topic Generator (grouped cleanly with Topics on lg) */}
+                <div
+                    className={`min-w-0 space-y-4 lg:sticky lg:top-[72px] lg:max-h-[calc(100vh-88px)] lg:overflow-y-auto lg:pr-1 xl:contents slim-scroll ${
+                        selected_detail ? 'hidden lg:block' : 'block'
+                    }`}
+                >
+                <aside className="min-w-0 space-y-4 xl:sticky xl:top-[72px] xl:max-h-[calc(100vh-88px)] xl:overflow-y-auto xl:pr-1 slim-scroll">
                     <section className="space-y-3 rounded-2xl border border-line bg-surface p-4">
                         <div>
                             <div className="mb-1.5 flex items-center justify-between">
@@ -555,8 +593,40 @@ export default function StudioIndex({
 
                     {canEdit && (
                         <section className="rounded-2xl border border-line bg-surface p-4">
-                            <h2 className="mb-3 text-[14px] font-bold text-ink">Generate topic ideas</h2>
-                            <form onSubmit={handleGenerate} className="space-y-3">
+                            <button
+                                type="button"
+                                onClick={() => setShowGenerator((prev) => !prev)}
+                                className="flex w-full items-center justify-between text-left xl:cursor-default"
+                                aria-expanded={showGenerator}
+                            >
+                                <h2 className="text-[14px] font-bold text-ink">Generate topic ideas</h2>
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-forest xl:hidden">
+                                    {showGenerator ? (
+                                        <>
+                                            Hide <ChevronUp className="size-3.5" />
+                                        </>
+                                    ) : (
+                                        <>
+                                            Open <ChevronDown className="size-3.5" />
+                                        </>
+                                    )}
+                                </span>
+                            </button>
+                            <form
+                                onSubmit={handleGenerate}
+                                className={`mt-3 space-y-3 ${showGenerator ? 'block' : 'hidden xl:block'}`}
+                            >
+                                <TrendingIdeasPicker
+                                    currentNiche={genForm.data.niche}
+                                    onApply={({ niche, audience }) =>
+                                        genForm.setData((prev) => ({
+                                            ...prev,
+                                            niche,
+                                            audience,
+                                        }))
+                                    }
+                                />
+
                                 <div>
                                     <div className="mb-1 flex items-center justify-between">
                                         <label
@@ -657,7 +727,7 @@ export default function StudioIndex({
                 </aside>
 
                 {/* Middle Column: Topic Board */}
-                <section className="rounded-2xl border border-line bg-surface p-4">
+                <section className="flex min-w-0 flex-col rounded-2xl border border-line bg-surface p-4 xl:sticky xl:top-[72px] xl:max-h-[calc(100vh-88px)]">
                     <div className="mb-3 flex items-center justify-between gap-2">
                         <h2 className="text-[14px] font-bold text-ink">
                             Topics{' '}
@@ -775,7 +845,7 @@ export default function StudioIndex({
                         </div>
                     )}
 
-                    <div className="max-h-[65vh] space-y-2 overflow-y-auto pr-0.5">
+                    <div className="slim-scroll max-h-[60vh] space-y-2 overflow-y-auto pt-0.5 pr-1 pb-1 xl:min-h-0 xl:flex-1 xl:max-h-none">
                         {topics.length === 0 ? (
                             <div className="rounded-xl border border-dashed border-line-strong p-6 text-center text-[13px] text-muted">
                                 No topics match these filters.
@@ -846,9 +916,13 @@ export default function StudioIndex({
                         )}
                     </div>
                 </section>
+                </div>
 
                 {/* Right Column: Detail Workbench */}
-                <section id="detailPanel" className="space-y-4">
+                <section
+                    id="detailPanel"
+                    className={`min-w-0 space-y-4 ${selected_detail ? 'block' : 'hidden lg:block'}`}
+                >
                     {!selected_detail ? (
                         <div className="rounded-2xl border border-dashed border-line-strong bg-surface p-10 text-center">
                             <Sparkles className="mx-auto mb-3 size-7 text-forest" />
@@ -867,10 +941,10 @@ export default function StudioIndex({
                                         <button
                                             type="button"
                                             onClick={() => visitFilters({ topic: undefined })}
-                                            className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[12px] font-medium text-ink-secondary lg:hidden"
+                                            className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-line bg-surface-subtle px-2.5 py-1 text-[12px] font-semibold text-ink-secondary hover:text-ink lg:hidden"
                                         >
                                             <ArrowLeft className="size-3.5" />
-                                            Back to topics
+                                            Topics
                                         </button>
                                         <StatusChip status={selected_detail.topic.status} />
                                         {selected_detail.topic.priority_score && (
@@ -1000,17 +1074,64 @@ export default function StudioIndex({
                                         />
                                         <button
                                             type="submit"
-                                            className="rounded-lg border border-forest/30 bg-soft-forest px-3 py-1.5 text-[12px] font-semibold text-forest-dark hover:bg-forest hover:text-white"
+                                            className="shrink-0 rounded-lg border border-forest/30 bg-soft-forest px-3 py-1.5 text-[12px] font-semibold text-forest-dark hover:bg-forest hover:text-white"
                                         >
                                             Ingest YouTube
                                         </button>
                                     </form>
                                 )}
+
+                                {/* Workbench Section Switcher */}
+                                <div
+                                    role="tablist"
+                                    aria-label="Workbench sections"
+                                    className="slim-scroll mt-3 flex items-center gap-1 overflow-x-auto border-t border-line pt-3"
+                                >
+                                    {[
+                                        { id: 'all' as const, label: 'All sections', show: true },
+                                        {
+                                            id: 'research' as const,
+                                            label: 'Research',
+                                            show: Boolean(selected_detail.research_brief),
+                                        },
+                                        {
+                                            id: 'script' as const,
+                                            label: `Script (${selected_detail.scripts.length})`,
+                                            show: selected_detail.scripts.length > 0,
+                                        },
+                                        {
+                                            id: 'production' as const,
+                                            label: 'Production & Render',
+                                            show: Boolean(approvedScript || currentProject),
+                                        },
+                                    ]
+                                        .filter((t) => t.show)
+                                        .map((tab) => {
+                                            const active = workbenchTab === tab.id;
+                                            return (
+                                                <button
+                                                    key={tab.id}
+                                                    type="button"
+                                                    role="tab"
+                                                    aria-selected={active}
+                                                    onClick={() => setWorkbenchTab(tab.id)}
+                                                    className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-semibold transition-colors ${
+                                                        active
+                                                            ? 'bg-ink text-white'
+                                                            : 'bg-surface-muted/70 text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                                                    }`}
+                                                >
+                                                    {tab.label}
+                                                </button>
+                                            );
+                                        })}
+                                </div>
                             </article>
 
                             {/* Research Brief */}
-                            {selected_detail.research_brief && (
-                                <section className="space-y-4 rounded-2xl border border-line bg-surface p-5">
+                            {selected_detail.research_brief &&
+                                (workbenchTab === 'all' || workbenchTab === 'research') && (
+                                <section className="space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                         <div className="flex flex-wrap items-center gap-2">
                                             <h3 className="text-[15px] font-bold text-ink">
@@ -1072,9 +1193,36 @@ export default function StudioIndex({
                                         )}
                                     </div>
 
-                                    <p className="max-w-[68ch] text-[14px] leading-relaxed text-ink-secondary">
-                                        {selected_detail.research_brief.summary}
-                                    </p>
+                                    <div className="rounded-xl border border-line bg-surface-subtle p-3.5 sm:p-4">
+                                        <p
+                                            className={`text-[14px] leading-relaxed text-ink-secondary ${
+                                                !showFullResearch &&
+                                                workbenchTab === 'all' &&
+                                                selected_detail.scripts.length > 0
+                                                    ? 'line-clamp-4'
+                                                    : ''
+                                            }`}
+                                        >
+                                            {selected_detail.research_brief.summary}
+                                        </p>
+                                        {workbenchTab === 'all' && selected_detail.scripts.length > 0 && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowFullResearch((prev) => !prev)}
+                                                className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-forest hover:underline"
+                                            >
+                                                {showFullResearch ? (
+                                                    <>
+                                                        Show less <ChevronUp className="size-3.5" />
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        Read full brief <ChevronDown className="size-3.5" />
+                                                    </>
+                                                )}
+                                            </button>
+                                        )}
+                                    </div>
 
                                     {selected_detail.research_brief.key_facts?.length > 0 && (
                                         <div>
@@ -1160,7 +1308,8 @@ export default function StudioIndex({
                             )}
 
                             {/* Script Studio */}
-                            {selected_detail.scripts.length > 0 && (
+                            {selected_detail.scripts.length > 0 &&
+                                (workbenchTab === 'all' || workbenchTab === 'script') && (
                                 <ScriptPanel
                                     scripts={selected_detail.scripts}
                                     selectedProviderId={selectedProviderId}
@@ -1171,16 +1320,18 @@ export default function StudioIndex({
                             )}
 
                             {/* Phase 2 Production */}
-                            <ProductionPanel
-                                approvedScript={approvedScript}
-                                project={currentProject}
-                                selectedProviderId={selectedProviderId}
-                                plugins={plugins}
-                                youtubeBinding={youtube_binding}
-                                youtubeVideos={selected_detail.youtube_videos ?? []}
-                                canEdit={canEdit}
-                                canReview={canReview}
-                            />
+                            {(workbenchTab === 'all' || workbenchTab === 'production') && (
+                                <ProductionPanel
+                                    approvedScript={approvedScript}
+                                    project={currentProject}
+                                    selectedProviderId={selectedProviderId}
+                                    plugins={plugins}
+                                    youtubeBinding={youtube_binding}
+                                    youtubeVideos={selected_detail.youtube_videos ?? []}
+                                    canEdit={canEdit}
+                                    canReview={canReview}
+                                />
+                            )}
                         </>
                     )}
                 </section>

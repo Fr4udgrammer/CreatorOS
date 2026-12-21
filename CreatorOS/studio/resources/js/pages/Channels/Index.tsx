@@ -1,11 +1,15 @@
 import { Head, router, useForm, usePage } from '@inertiajs/react';
-import { Layers, Pencil, Plus, RefreshCw, Video } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import { ExternalLink, Layers, Pencil, Plus, RefreshCw, TrendingUp, Video } from 'lucide-react';
+import { type FormEvent, useCallback, useState } from 'react';
 import StudioLayout from '../../layouts/StudioLayout';
+import { FALLBACK_TRENDING_CATEGORIES } from '../../lib/trendingCategories';
 import type {
     Channel,
     PublicYouTubeBinding,
     SharedPageProps,
+    TrendingCategory,
+    TrendingFeed,
+    TrendingSuggestion,
     YouTubePrivacy,
     YouTubeVideo,
 } from '../../types/creatoros';
@@ -24,6 +28,15 @@ export default function ChannelsIndex(props: Props) {
     const canEdit = user?.role === 'admin' || user?.role === 'editor';
     const [editingId, setEditingId] = useState<string | null>(null);
     const [ytChannelId, setYtChannelId] = useState<string | null>(null);
+    const [categories, setCategories] = useState<TrendingCategory[]>(
+        FALLBACK_TRENDING_CATEGORIES.filter((c) => c.slug !== 'all'),
+    );
+    const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
+    const [autoFilledName, setAutoFilledName] = useState<string>('');
+    const [trendingPreview, setTrendingPreview] = useState<TrendingSuggestion[]>([]);
+    const [trendingLiveCount, setTrendingLiveCount] = useState<number>(0);
+    const [loadingTrends, setLoadingTrends] = useState<boolean>(false);
+    const [trendsError, setTrendsError] = useState<string | null>(null);
 
     const ytForm = useForm<{
         youtube_channel_id: string;
@@ -81,8 +94,68 @@ export default function ChannelsIndex(props: Props) {
         style_guide: '',
     });
 
+    const loadCategoryTrends = useCallback(async (slug: string, forceRefresh = false) => {
+        setLoadingTrends(true);
+        setTrendsError(null);
+        try {
+            const params = new URLSearchParams({ category: slug, limit: '3' });
+            if (forceRefresh) {
+                params.set('refresh', '1');
+            }
+            const res = await fetch(`/topics/trending?${params.toString()}`, {
+                headers: { Accept: 'application/json' },
+            });
+            if (!res.ok) {
+                throw new Error('Could not load trending angles');
+            }
+            const data: TrendingFeed = await res.json();
+            if (Array.isArray(data.categories) && data.categories.length > 0) {
+                setCategories(data.categories.filter((c) => c.slug !== 'all'));
+            }
+            setTrendingPreview(Array.isArray(data.suggestions) ? data.suggestions : []);
+            setTrendingLiveCount(typeof data.live_count === 'number' ? data.live_count : 0);
+        } catch {
+            setTrendsError('Unable to load live trends.');
+        } finally {
+            setLoadingTrends(false);
+        }
+    }, []);
+
+    function applyNichePreset(preset: TrendingCategory) {
+        setSelectedPreset(preset.slug);
+        const canAutofillName =
+            !editingId &&
+            Boolean(preset.suggested_name) &&
+            (form.data.name.trim() === '' || form.data.name === autoFilledName);
+        const nextName = canAutofillName ? (preset.suggested_name ?? form.data.name) : form.data.name;
+        if (canAutofillName) {
+            setAutoFilledName(nextName);
+        }
+        form.setData((prev) => ({
+            ...prev,
+            name: nextName,
+            niche: preset.niche,
+            audience: preset.audience,
+            style_guide: preset.style_guide ?? prev.style_guide,
+        }));
+        void loadCategoryTrends(preset.slug, false);
+    }
+
+    function applyTrendingSuggestion(item: TrendingSuggestion) {
+        form.setData((prev) => ({
+            ...prev,
+            niche: item.niche,
+            audience: item.audience || prev.audience,
+        }));
+    }
+
     function startEdit(ch: Channel) {
         setEditingId(ch.id);
+        setSelectedPreset(null);
+        setAutoFilledName('');
+        setTrendingPreview([]);
+        setTrendingLiveCount(0);
+        setTrendsError(null);
         form.setData({
             name: ch.name,
             language: ch.language,
@@ -94,6 +167,11 @@ export default function ChannelsIndex(props: Props) {
 
     function resetForm() {
         setEditingId(null);
+        setSelectedPreset(null);
+        setAutoFilledName('');
+        setTrendingPreview([]);
+        setTrendingLiveCount(0);
+        setTrendsError(null);
         form.reset();
         form.setData('language', 'en');
     }
@@ -354,6 +432,124 @@ export default function ChannelsIndex(props: Props) {
                         </div>
 
                         <form onSubmit={handleSubmit} className="space-y-3.5">
+                            <div className="rounded-xl border border-line bg-surface-subtle p-3">
+                                <div className="mb-2 flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5">
+                                        <TrendingUp className="size-3.5 text-forest" />
+                                        <span className="text-[12px] font-semibold text-ink">
+                                            {editingId ? 'Apply a trending niche' : 'Start from a trending niche'}
+                                        </span>
+                                        {trendingLiveCount > 0 && (
+                                            <span className="inline-flex items-center gap-1 rounded-full bg-soft-forest px-1.5 py-0.5 font-mono text-[10px] font-medium text-forest-dark tabular-nums">
+                                                <span className="size-1.5 rounded-full bg-forest" />
+                                                {trendingLiveCount} live
+                                            </span>
+                                        )}
+                                    </div>
+                                    {selectedPreset && (
+                                        <button
+                                            type="button"
+                                            disabled={loadingTrends}
+                                            onClick={() => void loadCategoryTrends(selectedPreset, true)}
+                                            aria-label="Refresh trending angles"
+                                            title="Refresh live trends"
+                                            className="inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-muted hover:text-ink disabled:opacity-50"
+                                        >
+                                            <RefreshCw className={`size-3.5 ${loadingTrends ? 'animate-spin' : ''}`} />
+                                        </button>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Trending niche presets">
+                                    {categories.map((cat) => {
+                                        const active = selectedPreset === cat.slug;
+                                        return (
+                                            <button
+                                                key={cat.slug}
+                                                type="button"
+                                                aria-pressed={active}
+                                                onClick={() => applyNichePreset(cat)}
+                                                className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                                                    active
+                                                        ? 'bg-soft-forest font-semibold text-forest-dark ring-1 ring-forest/25'
+                                                        : 'bg-surface text-ink-secondary ring-1 ring-line hover:text-ink'
+                                                }`}
+                                            >
+                                                {cat.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                {trendsError && (
+                                    <p role="alert" className="mt-2 text-[11px] text-crimson">
+                                        {trendsError}
+                                    </p>
+                                )}
+                                {selectedPreset && (loadingTrends || trendingPreview.length > 0) && (
+                                    <div className="mt-2.5 space-y-1.5 border-t border-line pt-2.5">
+                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                                            Trending right now in{' '}
+                                            {categories.find((c) => c.slug === selectedPreset)?.label ?? selectedPreset}
+                                        </p>
+                                        {loadingTrends && trendingPreview.length === 0 ? (
+                                            <div className="h-[46px] animate-pulse rounded-lg border border-line bg-surface" />
+                                        ) : (
+                                            trendingPreview.map((item) => {
+                                                const active = form.data.niche.trim() === item.niche.trim();
+                                                return (
+                                                    <div
+                                                        key={`${item.category}-${item.source}-${item.title}`}
+                                                        className={`flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 transition-colors ${
+                                                            active
+                                                                ? 'border-forest/40 bg-soft-forest/70'
+                                                                : 'border-line bg-surface hover:border-forest/30 hover:bg-soft-forest/30'
+                                                        }`}
+                                                    >
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => applyTrendingSuggestion(item)}
+                                                            className="min-w-0 flex-1 text-left"
+                                                        >
+                                                            <span className="line-clamp-1 block text-[12px] font-medium text-ink">
+                                                                {item.title}
+                                                            </span>
+                                                            <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-muted">
+                                                                {item.live && (
+                                                                    <span className="size-1.5 rounded-full bg-forest" />
+                                                                )}
+                                                                <span
+                                                                    className={
+                                                                        item.live ? 'font-medium text-forest-dark' : ''
+                                                                    }
+                                                                >
+                                                                    {item.source}
+                                                                </span>
+                                                                {item.traffic && (
+                                                                    <span className="font-mono tabular-nums">
+                                                                        {item.traffic}
+                                                                    </span>
+                                                                )}
+                                                            </span>
+                                                        </button>
+                                                        {item.url && (
+                                                            <a
+                                                                href={item.url}
+                                                                target="_blank"
+                                                                rel="noreferrer noopener"
+                                                                aria-label={`Open source for ${item.title}`}
+                                                                title="View trend source"
+                                                                className="mt-0.5 shrink-0 rounded p-0.5 text-muted opacity-70 transition-opacity hover:text-forest hover:opacity-100"
+                                                            >
+                                                                <ExternalLink className="size-3" />
+                                                            </a>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+
                             <div>
                                 <label
                                     htmlFor="ch-name"
@@ -386,10 +582,24 @@ export default function ChannelsIndex(props: Props) {
                                     </label>
                                     <input
                                         id="ch-lang"
+                                        list="channel-lang-options"
                                         value={form.data.language}
                                         onChange={(e) => form.setData('language', e.target.value)}
                                         className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[13px] focus:border-forest focus:outline-none"
                                     />
+                                    <datalist id="channel-lang-options">
+                                        <option value="en">English</option>
+                                        <option value="fil">Filipino</option>
+                                        <option value="es">Spanish</option>
+                                        <option value="ja">Japanese</option>
+                                        <option value="ko">Korean</option>
+                                        <option value="hi">Hindi</option>
+                                    </datalist>
+                                    {form.errors.language && (
+                                        <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                            {form.errors.language}
+                                        </p>
+                                    )}
                                 </div>
                                 <div>
                                     <label
@@ -428,6 +638,11 @@ export default function ChannelsIndex(props: Props) {
                                     placeholder="Curious English-speaking adults"
                                     className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
                                 />
+                                {form.errors.audience && (
+                                    <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                        {form.errors.audience}
+                                    </p>
+                                )}
                             </div>
 
                             <div>
@@ -445,6 +660,11 @@ export default function ChannelsIndex(props: Props) {
                                     placeholder="Clear visual metaphors, primary sources first, zero hype…"
                                     className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
                                 />
+                                {form.errors.style_guide && (
+                                    <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                        {form.errors.style_guide}
+                                    </p>
+                                )}
                             </div>
 
                             <button

@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
@@ -18,11 +19,38 @@ const LEAD_IN_SEC = 0.35;
 const TAIL_OUT_SEC = 0.45;
 const MAX_SCENES = 12;
 
+// Cap parallel Chromium workers to avoid OOM while saturating multi-core hosts.
+const PARALLEL_WORKERS = Math.max(1, Math.min(6, Number(process.env.RENDER_WORKERS || Math.floor(os.cpus().length / 2) || 2)));
+const TTS_CONCURRENCY = 4;
+
+// Track active renders per project so overlapping retries can't corrupt the same MP4.
+const activeProjectRenders = new Map();
+
 export const FORMAT_SIZES = {
   landscape: { width: 1280, height: 720, label: '16:9 HD' },
   vertical: { width: 720, height: 1280, label: '9:16 Shorts' },
   square: { width: 1080, height: 1080, label: '1:1 Square' },
 };
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw new Error('Render cancelled (client disconnected)');
+  }
+}
+
+async function mapWithConcurrency(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  async function worker() {
+    while (nextIdx < items.length) {
+      const i = nextIdx++;
+      results[i] = await fn(items[i], i);
+    }
+  }
+  const count = Math.min(concurrency, Math.max(1, items.length));
+  await Promise.all(Array.from({ length: count }, () => worker()));
+  return results;
+}
 
 function formatSrtTime(sec) {
   const s = Math.max(0, sec);
@@ -41,11 +69,6 @@ function cleanSpeechText(raw) {
     .trim();
 }
 
-/**
- * Resolve the actual spoken text for each scene:
- * 1. If script.narration exists and shot cues look short/instructional, split script.narration proportionally.
- * 2. Otherwise use shot.narration_cue (and script.hook for Scene 1 if richer).
- */
 function resolveSpokenScenes(script, rawShots) {
   const shots = Array.isArray(rawShots) && rawShots.length > 0
     ? rawShots.slice(0, MAX_SCENES)
@@ -62,7 +85,6 @@ function resolveSpokenScenes(script, rawShots) {
     ? fullNarration.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean)
     : [];
 
-  // Heuristic: do most shot cues look like meta-instructions ("Explain ...", "Demonstrate ...", "Provide ...")?
   const cueMetaCount = shots.filter((s) => /^(explain|demonstrate|provide|summarize|show|introduce|describe|highlight|discuss)\b/i.test(String(s?.narration_cue || '').trim())).length;
   const shouldUseFullNarration = fullSentences.length >= shots.length && (cueMetaCount >= Math.ceil(shots.length / 3) || shots.some((s) => String(s?.narration_cue || '').trim().length < 24));
 
@@ -89,7 +111,6 @@ function resolveSpokenScenes(script, rawShots) {
     if (!spoken) {
       spoken = cleanSpeechText(shot.section || script.title || `Scene ${i + 1}`);
     }
-    // Keep draft scenes crisp so total render time stays snappy while sounding complete
     if (spoken.length > 680) {
       const cut = spoken.slice(0, 680);
       const lastDot = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
@@ -118,14 +139,9 @@ async function synthesizeSceneVoice(text, voice, rate, pitch, outMp3, outWordsJs
     ],
     { timeout: 60000 }
   );
-  const meta = JSON.parse(await fs.readFile(outWordsJson, 'utf8'));
-  return meta;
+  return JSON.parse(await fs.readFile(outWordsJson, 'utf8'));
 }
 
-/**
- * Compute normalized per-frame RMS amplitude envelope (0..1) from an audio file.
- * Drives the live equalizer bars in the Chromium motion stage.
- */
 async function extractAmplitudeEnvelope(audioPath, fps = ENVELOPE_FPS) {
   try {
     const sampleRate = 8000;
@@ -156,10 +172,6 @@ async function extractAmplitudeEnvelope(audioPath, fps = ENVELOPE_FPS) {
   }
 }
 
-/**
- * Optionally fetch verified image asset as a base64 data URI for the scene background.
- * Strict size/timeout guard so offline or broken URLs never block a render.
- */
 async function tryLoadVerifiedImage(assets, sceneNumber) {
   const match = (Array.isArray(assets) ? assets : []).find(
     (a) =>
@@ -186,14 +198,10 @@ async function tryLoadVerifiedImage(assets, sceneNumber) {
   }
 }
 
-/**
- * Build a pleasant, subtle ambient music bed matching the tone chord using FFmpeg synthesis.
- */
 async function buildAmbientMusicBed(outWav, totalDuration, chord) {
   const [f0, f1, f2, f3] = chord || [110, 130.81, 164.81, 196.0];
   const d = Math.max(2, totalDuration).toFixed(2);
   const fadeOut = Math.max(0.5, totalDuration - 2.4).toFixed(2);
-  // Warm detuned harmonic pad with gentle tremolo and soft low-pass warmth
   const expr = `0.30*sin(2*PI*${f0}*t)+0.22*sin(2*PI*${f1}*t)*(0.85+0.15*sin(2*PI*0.18*t))+0.18*sin(2*PI*${f2}*t)*(0.85+0.15*cos(2*PI*0.14*t))+0.14*sin(2*PI*${f3}*t)+0.16*sin(2*PI*${(f0 / 2).toFixed(2)}*t)`;
   await execFileAsync(
     'ffmpeg',
@@ -209,9 +217,6 @@ async function buildAmbientMusicBed(outWav, totalDuration, chord) {
   );
 }
 
-/**
- * Build a subtle crisp transition chime/whoosh SFX placed at each scene change.
- */
 async function buildTransitionWhoosh(outWav) {
   await execFileAsync(
     'ffmpeg',
@@ -227,16 +232,11 @@ async function buildTransitionWhoosh(outWav) {
   );
 }
 
-/**
- * Mix all scene voice tracks + subtle ambient music + transition whooshes,
- * then normalize master loudness to -14 LUFS (YouTube standard).
- */
 async function masterAudioTrack({ outM4a, totalDuration, scenes, musicWav, whooshWav, workDir }) {
   const inputs = ['-y', '-i', musicWav, '-i', whooshWav];
   const filterParts = [];
-  const mixLabels = ['[0:a]']; // ambient bed
+  const mixLabels = ['[0:a]'];
 
-  // Voiceover tracks delayed to scene start + lead-in
   let inputIdx = 2;
   for (let i = 0; i < scenes.length; i++) {
     const s = scenes[i];
@@ -247,7 +247,6 @@ async function masterAudioTrack({ outM4a, totalDuration, scenes, musicWav, whoos
     inputIdx++;
   }
 
-  // Transition whooshes on scene boundaries (skip scene 0)
   if (scenes.length > 1) {
     const splitNames = scenes.slice(1).map((_, i) => `[ws${i}]`);
     filterParts.push(`[1:a]asplit=${scenes.length - 1}${splitNames.join('')}`);
@@ -263,13 +262,11 @@ async function masterAudioTrack({ outM4a, totalDuration, scenes, musicWav, whoos
     `${mixIn}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=0:normalize=0,atrim=0:${totalDuration.toFixed(3)},loudnorm=I=-14:TP=-1.5:LRA=11[aout]`
   );
 
-  const filterGraph = filterParts.join(';');
-
   await execFileAsync(
     'ffmpeg',
     [
       ...inputs,
-      '-filter_complex', filterGraph,
+      '-filter_complex', filterParts.join(';'),
       '-map', '[aout]',
       '-c:a', 'aac',
       '-b:a', '192k',
@@ -281,9 +278,6 @@ async function masterAudioTrack({ outM4a, totalDuration, scenes, musicWav, whoos
   );
 }
 
-/**
- * Write an editable HyperFrames-compatible composition folder + SRT captions.
- */
 async function writeHyperFramesBundle(compDir, projectId, script, scenes, size, tone, totalDuration) {
   const theme = TONE_THEMES[tone] || TONE_THEMES.cinematic;
   await fs.mkdir(path.join(compDir, 'compositions'), { recursive: true });
@@ -307,7 +301,6 @@ async function writeHyperFramesBundle(compDir, projectId, script, scenes, size, 
       `  <audio id="audio_${sceneId}" class="clip" src="assets/${audioFile}" data-start="${(s.start + LEAD_IN_SEC).toFixed(3)}" data-duration="${s.audioDuration.toFixed(3)}"></audio>`
     );
 
-    // Editable sub-composition HTML
     const sceneHtml = `<template>
   <style>
     #root {
@@ -336,7 +329,6 @@ async function writeHyperFramesBundle(compDir, projectId, script, scenes, size, 
 `;
     await fs.writeFile(path.join(compDir, 'compositions', `${sceneId}.html`), sceneHtml, 'utf8');
 
-    // Crisp sentence-timed SRT entries from word timings
     const words = Array.isArray(s.words) ? s.words : [];
     const perChunk = 8;
     for (let w = 0; w < words.length; w += perChunk) {
@@ -362,14 +354,7 @@ ${audioTags.join('\n')}
   await fs.writeFile(path.join(compDir, 'captions.srt'), srtBlocks.join('\n'), 'utf8');
 }
 
-/**
- * Render the HTML5 motion stage deterministically frame-by-frame via headless Chromium,
- * piping JPEG frames into FFmpeg and muxing the mastered -14 LUFS audio track.
- */
-async function renderStageToMP4({ stageHtmlPath, audioM4a, outMP4, thumbPath, size, totalDuration, heroFrameTime }) {
-  const totalFrames = Math.max(1, Math.ceil(totalDuration * FPS));
-  const heroFrameIdx = Math.min(totalFrames - 1, Math.max(0, Math.round(heroFrameTime * FPS)));
-
+async function renderFrameChunk({ stageHtmlPath, outChunkMP4, size, startFrame, endFrame, heroFrameIdx, thumbPath, signal }) {
   const browser = await puppeteer.launch({
     executablePath: CHROME_PATH,
     headless: true,
@@ -394,16 +379,13 @@ async function renderStageToMP4({ stageHtmlPath, audioM4a, outMP4, thumbPath, si
       '-vcodec', 'mjpeg',
       '-framerate', String(FPS),
       '-i', '-',
-      '-i', audioM4a,
       '-c:v', 'libx264',
-      '-preset', 'veryfast',
-      '-crf', '21',
+      '-preset', 'ultrafast',
+      '-crf', '22',
       '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac',
-      '-b:a', '192k',
-      '-shortest',
-      '-movflags', '+faststart',
-      outMP4,
+      '-r', String(FPS),
+      '-an',
+      outChunkMP4,
     ],
     { stdio: ['pipe', 'ignore', 'pipe'] }
   );
@@ -411,32 +393,37 @@ async function renderStageToMP4({ stageHtmlPath, audioM4a, outMP4, thumbPath, si
   let ffStderr = '';
   ffmpeg.stderr.on('data', (chunk) => {
     ffStderr += chunk.toString();
-    if (ffStderr.length > 8000) ffStderr = ffStderr.slice(-8000);
+    if (ffStderr.length > 4000) ffStderr = ffStderr.slice(-4000);
   });
 
   const ffmpegDone = new Promise((resolve, reject) => {
     ffmpeg.on('error', reject);
     ffmpeg.on('close', (code) => {
       if (code === 0) resolve();
-      else reject(new Error(`ffmpeg mux failed (exit ${code}): ${ffStderr.slice(-500)}`));
+      else reject(new Error(`ffmpeg chunk failed (exit ${code}): ${ffStderr.slice(-300)}`));
     });
   });
+
+  const abortHandler = () => {
+    if (ffmpeg.exitCode === null) ffmpeg.kill('SIGKILL');
+    browser.close().catch(() => {});
+  };
+  signal?.addEventListener('abort', abortHandler, { once: true });
 
   try {
     const page = await browser.newPage();
     await page.setViewport({ width: size.width, height: size.height, deviceScaleFactor: 1 });
     await page.goto(`file://${stageHtmlPath}`, { waitUntil: 'load', timeout: 30000 });
     await page.evaluate(() => document.fonts.ready);
-
-    // Use raw CDP screenshot for maximum throughput & deterministic capture
     const cdp = await page.createCDPSession();
 
-    for (let f = 0; f < totalFrames; f++) {
+    for (let f = startFrame; f < endFrame; f++) {
+      throwIfAborted(signal);
       const t = f / FPS;
       await page.evaluate((time) => window.__seekTo(time), t);
       const { data } = await cdp.send('Page.captureScreenshot', {
         format: 'jpeg',
-        quality: 88,
+        quality: 84,
         optimizeForSpeed: true,
       });
       const buf = Buffer.from(data, 'base64');
@@ -444,7 +431,6 @@ async function renderStageToMP4({ stageHtmlPath, audioM4a, outMP4, thumbPath, si
       if (f === heroFrameIdx && thumbPath) {
         await fs.writeFile(thumbPath, buf);
       }
-
       if (!ffmpeg.stdin.write(buf)) {
         await new Promise((resolve) => ffmpeg.stdin.once('drain', resolve));
       }
@@ -453,19 +439,99 @@ async function renderStageToMP4({ stageHtmlPath, audioM4a, outMP4, thumbPath, si
     ffmpeg.stdin.end();
     await ffmpegDone;
   } finally {
-    if (ffmpeg.exitCode === null) {
-      ffmpeg.kill('SIGKILL');
-    }
+    signal?.removeEventListener('abort', abortHandler);
+    if (ffmpeg.exitCode === null) ffmpeg.kill('SIGKILL');
     await browser.close().catch(() => {});
   }
 }
 
-export async function renderAnimatedProject({ renderDir, input, engineLabel = 'hyperframes-chromium-tts' }) {
+/**
+ * Render the HTML5 motion stage in parallel chunks across multiple Chromium processes,
+ * concat seamlessly, and mux with the mastered -14 LUFS audio track.
+ */
+async function renderStageToMP4Parallel({ stageHtmlPath, audioM4a, outMP4, thumbPath, size, totalDuration, heroFrameTime, workDir, signal }) {
+  const totalFrames = Math.max(1, Math.ceil(totalDuration * FPS));
+  const heroFrameIdx = Math.min(totalFrames - 1, Math.max(0, Math.round(heroFrameTime * FPS)));
+  const workerCount = Math.min(PARALLEL_WORKERS, Math.max(1, Math.ceil(totalFrames / 120)));
+  const framesPerChunk = Math.ceil(totalFrames / workerCount);
+
+  const chunks = [];
+  for (let i = 0; i < workerCount; i++) {
+    const startFrame = i * framesPerChunk;
+    const endFrame = Math.min(totalFrames, startFrame + framesPerChunk);
+    if (startFrame >= endFrame) break;
+    chunks.push({
+      idx: i,
+      startFrame,
+      endFrame,
+      outChunkMP4: path.join(workDir, `chunk_${i}.mp4`),
+    });
+  }
+
+  await Promise.all(
+    chunks.map((c) =>
+      renderFrameChunk({
+        stageHtmlPath,
+        outChunkMP4: c.outChunkMP4,
+        size,
+        startFrame: c.startFrame,
+        endFrame: c.endFrame,
+        heroFrameIdx,
+        thumbPath,
+        signal,
+      })
+    )
+  );
+
+  throwIfAborted(signal);
+
+  const concatListPath = path.join(workDir, 'concat.txt');
+  await fs.writeFile(
+    concatListPath,
+    chunks.map((c) => `file '${c.outChunkMP4.replace(/'/g, "'\\''")}'`).join('\n'),
+    'utf8'
+  );
+
+  // Atomic mux to temp file first, then rename to final destination.
+  const tmpOut = path.join(workDir, 'final_mux.mp4');
+  await execFileAsync(
+    'ffmpeg',
+    [
+      '-y',
+      '-f', 'concat',
+      '-safe', '0',
+      '-i', concatListPath,
+      '-i', audioM4a,
+      '-c:v', 'copy',
+      '-c:a', 'aac',
+      '-b:a', '192k',
+      '-shortest',
+      '-movflags', '+faststart',
+      tmpOut,
+    ],
+    { timeout: 120000 }
+  );
+
+  await fs.rename(tmpOut, outMP4);
+  return chunks.length;
+}
+
+export async function renderAnimatedProject({ renderDir, input, engineLabel = 'hyperframes-chromium-tts', signal }) {
   const projectId = String(input.project_id || '').trim();
   const channelTenant = String(input.channel?.tenant_id || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
   if (!/^[0-9a-fA-F-]{36}$/.test(projectId)) {
     throw new Error('Valid project_id UUID is required');
   }
+
+  // Cancel any prior stuck render for the same project before starting a new one.
+  const prevAbort = activeProjectRenders.get(projectId);
+  if (prevAbort) {
+    prevAbort.abort();
+  }
+  const localAbort = new AbortController();
+  const onCallerAbort = () => localAbort.abort();
+  signal?.addEventListener('abort', onCallerAbort, { once: true });
+  activeProjectRenders.set(projectId, localAbort);
 
   const format = FORMAT_SIZES[input.format] ? input.format : 'landscape';
   const size = FORMAT_SIZES[format];
@@ -481,39 +547,34 @@ export async function renderAnimatedProject({ renderDir, input, engineLabel = 'h
   await fs.mkdir(absDir, { recursive: true });
   await fs.mkdir(workDir, { recursive: true });
 
+  const startedAt = Date.now();
   try {
-    // 1. Resolve spoken text per scene from shot plan + script narration
     const spokenScenes = resolveSpokenScenes(script, input.shot_plan);
 
-    // 2. Synthesize real neural voiceover + word timings + waveform envelope per scene
-    let cursor = 0;
+    // 1. Synthesize all scene voiceovers & amplitude envelopes in parallel
     let voiceEngineUsed = 'edge-tts';
     let voiceNameUsed = theme.voice;
-    const timelineScenes = [];
-
-    for (let i = 0; i < spokenScenes.length; i++) {
-      const s = spokenScenes[i];
+    const synthResults = await mapWithConcurrency(spokenScenes, TTS_CONCURRENCY, async (s, i) => {
+      throwIfAborted(localAbort.signal);
       const audioPath = path.join(workDir, `voice_${i}.mp3`);
       const wordsPath = path.join(workDir, `words_${i}.json`);
-      const ttsMeta = await synthesizeSceneVoice(
-        s.spokenText,
-        theme.voice,
-        theme.rate,
-        theme.pitch,
-        audioPath,
-        wordsPath
-      );
+      const ttsMeta = await synthesizeSceneVoice(s.spokenText, theme.voice, theme.rate, theme.pitch, audioPath, wordsPath);
       if (ttsMeta.engine !== 'edge-tts') {
         voiceEngineUsed = ttsMeta.engine;
         voiceNameUsed = ttsMeta.voice;
       }
+      const [envelope, imageDataUri] = await Promise.all([
+        extractAmplitudeEnvelope(audioPath, ENVELOPE_FPS),
+        tryLoadVerifiedImage(assets, i + 1),
+      ]);
+      return { s, audioPath, ttsMeta, envelope, imageDataUri };
+    });
 
-      const envelope = await extractAmplitudeEnvelope(audioPath, ENVELOPE_FPS);
-      const imageDataUri = await tryLoadVerifiedImage(assets, i + 1);
+    let cursor = 0;
+    const timelineScenes = synthResults.map(({ s, audioPath, ttsMeta, envelope, imageDataUri }) => {
       const audioDuration = Math.max(0.8, Number(ttsMeta.duration) || 3);
       const sceneDuration = LEAD_IN_SEC + audioDuration + TAIL_OUT_SEC;
-
-      timelineScenes.push({
+      const entry = {
         ...s,
         start: Number(cursor.toFixed(3)),
         duration: Number(sceneDuration.toFixed(3)),
@@ -524,22 +585,21 @@ export async function renderAnimatedProject({ renderDir, input, engineLabel = 'h
         envelope,
         envelopeFps: ENVELOPE_FPS,
         imageDataUri,
-      });
-
+      };
       cursor += sceneDuration;
-    }
+      return entry;
+    });
 
     const totalDuration = Number(Math.max(2, cursor).toFixed(3));
+    throwIfAborted(localAbort.signal);
 
-    // 3. Write editable HyperFrames composition bundle + SRT captions
-    await writeHyperFramesBundle(compDir, projectId, script, timelineScenes, size, tone, totalDuration);
-
-    // 4. Generate ambient music bed + scene transition whoosh + master at -14 LUFS
+    // 2. Write editable HyperFrames bundle + build ambient music + transition whoosh
     const musicWav = path.join(workDir, 'music_bed.wav');
     const whooshWav = path.join(workDir, 'whoosh.wav');
     const masterM4a = path.join(workDir, 'master_audio.m4a');
 
     await Promise.all([
+      writeHyperFramesBundle(compDir, projectId, script, timelineScenes, size, tone, totalDuration),
       buildAmbientMusicBed(musicWav, totalDuration, theme.musicChord),
       buildTransitionWhoosh(whooshWav),
     ]);
@@ -551,28 +611,31 @@ export async function renderAnimatedProject({ renderDir, input, engineLabel = 'h
       whooshWav,
       workDir,
     });
+    throwIfAborted(localAbort.signal);
 
-    // 5. Write deterministic animated motion stage HTML (self-contained, zero network deps)
+    // 3. Write deterministic animated motion stage HTML
     const stageHtml = buildMotionStageHTML({
-      title: script.title || 'CreatorOS Studio',
+      title: script.title || input.topic?.title || 'CreatorOS Studio',
       format,
       width: size.width,
       height: size.height,
       tone,
       totalDuration,
       scenes: timelineScenes,
+      channel: input.channel || {},
+      topic: input.topic || {},
     });
     const stageHtmlPath = path.join(compDir, 'stage.html');
     await fs.writeFile(stageHtmlPath, stageHtml, 'utf8');
 
-    // 6. Render real 30fps animated frames in headless Chromium & mux with mastered audio
+    // 4. Render frames in parallel across Chromium workers & mux atomically
     const mp4Name = `${projectId}.mp4`;
     const thumbName = `${projectId}_thumb.jpg`;
     const absMP4 = path.join(absDir, mp4Name);
     const absThumb = path.join(absDir, thumbName);
     const heroFrameTime = Math.min(totalDuration * 0.5, Math.min(1.8, (timelineScenes[0]?.duration || 3) * 0.45));
 
-    await renderStageToMP4({
+    const usedWorkers = await renderStageToMP4Parallel({
       stageHtmlPath,
       audioM4a: masterM4a,
       outMP4: absMP4,
@@ -580,9 +643,14 @@ export async function renderAnimatedProject({ renderDir, input, engineLabel = 'h
       size,
       totalDuration,
       heroFrameTime,
+      workDir,
+      signal: localAbort.signal,
     });
 
     const stat = await fs.stat(absMP4);
+    const renderMs = Date.now() - startedAt;
+    console.log(`[media-runner] rendered ${projectId} (${totalDuration}s, ${size.width}x${size.height}, ${usedWorkers} workers) in ${(renderMs / 1000).toFixed(1)}s`);
+
     const relMP4 = `${channelTenant}/${projectId}/${mp4Name}`;
     return {
       ok: true,
@@ -598,6 +666,8 @@ export async function renderAnimatedProject({ renderDir, input, engineLabel = 'h
         width: size.width,
         height: size.height,
         fps: FPS,
+        parallel_workers: usedWorkers,
+        render_ms: renderMs,
         scene_count: timelineScenes.length,
         has_voiceover: true,
         voice_engine: voiceEngineUsed,
@@ -611,6 +681,10 @@ export async function renderAnimatedProject({ renderDir, input, engineLabel = 'h
       },
     };
   } finally {
+    signal?.removeEventListener('abort', onCallerAbort);
+    if (activeProjectRenders.get(projectId) === localAbort) {
+      activeProjectRenders.delete(projectId);
+    }
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
 }

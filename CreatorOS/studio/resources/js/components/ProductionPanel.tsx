@@ -239,14 +239,14 @@ export function ProductionPanel({
                     </div>
 
                     {canEdit && (
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
                             {renderPlugins.length > 0 ? (
                                 <>
                                     <select
                                         aria-label="Render plugin"
                                         value={renderPluginId || renderPlugins[0]?.id || ''}
                                         onChange={(e) => setRenderPluginId(e.target.value)}
-                                        className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                        className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-[12px] sm:w-auto sm:py-1.5"
                                     >
                                         {renderPlugins.map((p) => (
                                             <option key={p.id} value={p.id}>
@@ -254,29 +254,31 @@ export function ProductionPanel({
                                             </option>
                                         ))}
                                     </select>
-                                    <select
-                                        aria-label="Aspect format"
-                                        value={renderFormat}
-                                        onChange={(e) =>
-                                            setRenderFormat(e.target.value as 'landscape' | 'vertical' | 'square')
-                                        }
-                                        className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
-                                    >
-                                        <option value="landscape">16:9 Landscape</option>
-                                        <option value="vertical">9:16 Shorts</option>
-                                        <option value="square">1:1 Square</option>
-                                    </select>
-                                    <select
-                                        aria-label="Brag tone"
-                                        value={renderTone}
-                                        onChange={(e) => setRenderTone(e.target.value)}
-                                        className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
-                                    >
-                                        <option value="polished">Tone: Polished</option>
-                                        <option value="cinematic">Tone: Cinematic</option>
-                                        <option value="chaotic">Tone: Chaotic</option>
-                                        <option value="default">Tone: Minimal</option>
-                                    </select>
+                                    <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+                                        <select
+                                            aria-label="Aspect format"
+                                            value={renderFormat}
+                                            onChange={(e) =>
+                                                setRenderFormat(e.target.value as 'landscape' | 'vertical' | 'square')
+                                            }
+                                            className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-[12px] sm:w-auto sm:py-1.5"
+                                        >
+                                            <option value="landscape">16:9 Landscape</option>
+                                            <option value="vertical">9:16 Shorts</option>
+                                            <option value="square">1:1 Square</option>
+                                        </select>
+                                        <select
+                                            aria-label="Brag tone"
+                                            value={renderTone}
+                                            onChange={(e) => setRenderTone(e.target.value)}
+                                            className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-[12px] sm:w-auto sm:py-1.5"
+                                        >
+                                            <option value="polished">Tone: Polished</option>
+                                            <option value="cinematic">Tone: Cinematic</option>
+                                            <option value="chaotic">Tone: Chaotic</option>
+                                            <option value="default">Tone: Minimal</option>
+                                        </select>
+                                    </div>
                                     <button
                                         type="button"
                                         onClick={() =>
@@ -290,7 +292,7 @@ export function ProductionPanel({
                                                 { preserveScroll: true },
                                             )
                                         }
-                                        className="inline-flex items-center gap-1.5 rounded-lg bg-forest px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-forest-dark"
+                                        className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-forest px-3.5 py-2 text-[12px] font-semibold text-white hover:bg-forest-dark sm:min-h-0 sm:w-auto sm:py-1.5"
                                     >
                                         <Film className="size-3.5" />
                                         {project.output_path ? 'Re-render MP4' : 'Render Draft MP4'}
@@ -307,13 +309,15 @@ export function ProductionPanel({
 
                     {project.output_path && (
                         <div className="space-y-2">
-                            <video
-                                key={project.updated_at}
-                                controls
-                                preload="metadata"
-                                src={`/video-projects/${project.id}/media?v=${encodeURIComponent(project.updated_at || '')}`}
-                                className="mx-auto max-h-[480px] w-full rounded-xl border border-line bg-ink"
-                            />
+                            <div className="overflow-hidden rounded-xl border border-line bg-ink">
+                                <video
+                                    key={project.updated_at}
+                                    controls
+                                    preload="metadata"
+                                    src={`/video-projects/${project.id}/media?v=${encodeURIComponent(project.updated_at || '')}`}
+                                    className="mx-auto block max-h-[60vh] min-h-[200px] w-full object-contain sm:max-h-[520px]"
+                                />
+                            </div>
                             <p className="text-[11px] text-muted">
                                 Rendered with Chromium 24fps motion graphics, neural voiceover, synced word-by-word
                                 captions, ambient music bed, and -14 LUFS loudness mastering.

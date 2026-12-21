@@ -64,7 +64,7 @@ export default function StudioLayout({
             <Link
                 href={href}
                 prefetch
-                className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors sm:px-3 ${
                     isActive
                         ? 'bg-surface-muted text-ink ring-1 ring-line-strong'
                         : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink'
@@ -79,23 +79,23 @@ export default function StudioLayout({
     return (
         <div className="min-h-screen bg-canvas text-ink">
             <header className="sticky top-0 z-30 border-b border-line bg-surface/95 backdrop-blur-xs">
-                <div className="mx-auto flex min-h-[58px] max-w-[1480px] flex-wrap items-center justify-between gap-3 px-4 py-2 sm:px-6">
-                    <div className="flex items-center gap-4">
+                <div className="mx-auto flex min-h-[56px] max-w-[1720px] items-center justify-between gap-2 px-3 py-1.5 sm:gap-3 sm:px-5 lg:px-6">
+                    <div className="flex min-w-0 items-center gap-3 lg:gap-4">
                         <Link
                             href="/"
-                            className="inline-flex items-center gap-2.5 text-[16px] font-bold tracking-tight text-ink"
+                            className="inline-flex shrink-0 items-center gap-2 text-[15px] font-bold tracking-tight text-ink sm:text-[16px]"
                         >
-                            <img src="/logo.png" alt="" aria-hidden="true" className="size-8 object-contain" />
+                            <img src="/logo.png" alt="" aria-hidden="true" className="size-7 object-contain sm:size-8" />
                             <span>
                                 Creator<span className="font-normal text-muted">OS</span>
                             </span>
-                            <span className="rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[11px] font-medium text-ink-secondary">
+                            <span className="hidden rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[11px] font-medium text-ink-secondary sm:inline-block">
                                 Studio · Go
                             </span>
                         </Link>
 
                         {user && (
-                            <nav className="hidden items-center gap-1 md:flex" aria-label="Primary">
+                            <nav className="hidden items-center gap-1 lg:flex" aria-label="Primary">
                                 {navLink('/', 'studio', 'Workbench', <Sparkles className="size-3.5" />)}
                                 {navLink('/providers', 'providers', 'AI Keys', <KeyRound className="size-3.5" />)}
                                 {navLink('/channels', 'channels', 'Channels', <Layers className="size-3.5" />)}
@@ -106,18 +106,20 @@ export default function StudioLayout({
                     </div>
 
                     {user && (
-                        <div className="flex items-center gap-2">
+                        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                             <Link
                                 href="/account"
-                                className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[12px] transition-colors ${
+                                className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[12px] transition-colors sm:gap-2 sm:px-2.5 ${
                                     activeNav === 'account'
                                         ? 'border-forest bg-soft-forest text-forest-dark'
                                         : 'border-line bg-surface-subtle text-ink-secondary hover:border-line-strong hover:text-ink'
                                 }`}
                                 title="Account & password settings"
                             >
-                                <UserCog className="size-3.5 text-forest" />
-                                <span className="max-w-[180px] truncate font-medium text-ink">{user.email}</span>
+                                <UserCog className="size-3.5 shrink-0 text-forest" />
+                                <span className="hidden max-w-[160px] truncate font-medium text-ink sm:inline md:max-w-[200px]">
+                                    {user.email}
+                                </span>
                                 <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted">
                                     {user.role}
                                 </span>
@@ -127,7 +129,8 @@ export default function StudioLayout({
                                 href="/logout"
                                 method="post"
                                 as="button"
-                                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-transparent px-2.5 py-1.5 text-[13px] font-medium text-muted transition-colors hover:border-line hover:bg-surface-subtle hover:text-ink"
+                                aria-label="Sign out"
+                                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-transparent px-2 py-1.5 text-[13px] font-medium text-muted transition-colors hover:border-line hover:bg-surface-subtle hover:text-ink sm:px-2.5"
                             >
                                 <LogOut className="size-3.5" />
                                 <span className="hidden sm:inline">Sign out</span>
@@ -138,7 +141,7 @@ export default function StudioLayout({
 
                 {user && (
                     <nav
-                        className="flex items-center gap-1 overflow-x-auto border-t border-line px-4 py-1.5 md:hidden"
+                        className="slim-scroll flex items-center gap-1 overflow-x-auto border-t border-line px-3 py-1.5 sm:px-5 lg:hidden"
                         aria-label="Mobile"
                     >
                         {navLink('/', 'studio', 'Workbench', <Sparkles className="size-3.5" />)}
@@ -150,7 +153,7 @@ export default function StudioLayout({
                 )}
             </header>
 
-            <main className="mx-auto max-w-[1480px] px-4 py-5 sm:px-6">{children}</main>
+            <main className="mx-auto max-w-[1720px] px-3 py-4 sm:px-5 lg:px-6 lg:py-5">{children}</main>
 
             {visibleMessage && (
                 <div

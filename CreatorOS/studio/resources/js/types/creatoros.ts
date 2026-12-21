@@ -371,6 +371,34 @@ export interface APIKey {
     created_at: string;
 }
 
+export interface TrendingCategory {
+    slug: string;
+    label: string;
+    niche: string;
+    audience: string;
+    style_guide?: string;
+    suggested_name?: string;
+}
+
+export interface TrendingSuggestion {
+    title: string;
+    niche: string;
+    audience: string;
+    category: string;
+    source: string;
+    live: boolean;
+    traffic?: string;
+    url?: string;
+}
+
+export interface TrendingFeed {
+    category: string;
+    categories: TrendingCategory[];
+    suggestions: TrendingSuggestion[];
+    live_count: number;
+    updated_at: string;
+}
+
 export type SharedPageProps = {
     [key: string]: unknown;
     name: string;

@@ -60,6 +60,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 	authed.Post("/providers/models", providers.DiscoverModels)
 	authed.Post("/providers/{provider}/test", providers.Test)
 
+	authed.Get("/topics/trending", topics.Trending)
 	authed.Post("/topics/generate", topics.Generate).
 		Middleware(middleware.ThrottlePerMinute(30).WithBucket("ai-web"))
 	authed.Post("/topics/batch", topics.Batch)

@@ -47,19 +47,21 @@ function verifyAuth(req, rawBody) {
   return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
 }
 
-async function handleHyperFrames(input) {
+async function handleHyperFrames(input, signal) {
   return renderAnimatedProject({
     renderDir: RENDER_DIR,
     input,
     engineLabel: 'hyperframes-chromium-tts',
+    signal,
   });
 }
 
-async function handleFFmpegPackage(input) {
+async function handleFFmpegPackage(input, signal) {
   return renderAnimatedProject({
     renderDir: RENDER_DIR,
     input,
     engineLabel: 'ffmpeg-packager-chromium-tts',
+    signal,
   });
 }
 
@@ -191,12 +193,16 @@ const server = http.createServer(async (req, res) => {
       }
       const body = JSON.parse(rawBody.toString('utf8'));
       const input = body.input || {};
+      const reqAbort = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) reqAbort.abort();
+      });
 
       if (urlPath.includes('/hyperframes')) {
-        return sendJSON(res, 200, await handleHyperFrames(input));
+        return sendJSON(res, 200, await handleHyperFrames(input, reqAbort.signal));
       }
       if (urlPath.includes('/ffmpeg')) {
-        return sendJSON(res, 200, await handleFFmpegPackage(input));
+        return sendJSON(res, 200, await handleFFmpegPackage(input, reqAbort.signal));
       }
       if (urlPath.includes('/ytdlp')) {
         return sendJSON(res, 200, await handleYtDlp(input));
@@ -207,7 +213,9 @@ const server = http.createServer(async (req, res) => {
     sendJSON(res, 404, { ok: false, message: 'Not found' });
   } catch (err) {
     console.error('[media-runner] error:', err);
-    sendJSON(res, 500, { ok: false, message: err instanceof Error ? err.message : String(err) });
+    if (!res.writableEnded && !res.destroyed) {
+      sendJSON(res, 500, { ok: false, message: err instanceof Error ? err.message : String(err) });
+    }
   }
 });
 

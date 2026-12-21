@@ -1,3 +1,5 @@
+import { ACTOR_STAGE_RUNTIME_JS, classifySceneStage, detectStagePersona } from './stage_actors.mjs';
+
 export const TONE_THEMES = {
   cinematic: {
     name: 'Cinematic',
@@ -142,17 +144,21 @@ function classifySceneVisual(scene) {
  * Build the self-contained deterministic HTML5 motion stage.
  * Renders ANY frame t in [0, totalDuration] purely from window.__seekTo(t).
  */
-export function buildMotionStageHTML({ title, format, width, height, tone, totalDuration, scenes }) {
+export function buildMotionStageHTML({ title, format, width, height, tone, totalDuration, scenes, channel, topic }) {
   const theme = TONE_THEMES[tone] || TONE_THEMES.cinematic;
   const isVertical = height > width;
   const isSquare = width === height;
+  const persona = detectStagePersona({ channel, topic, script: { title } });
 
-  const enrichedScenes = scenes.map((s, idx) => ({
-    ...s,
-    index: idx,
-    visual: classifySceneVisual(s),
-    imageDataUri: s.imageDataUri || null,
-  }));
+  const enrichedScenes = scenes.map((s, idx) => {
+    const visual = classifySceneVisual(s);
+    const baseScene = { ...s, index: idx, visual };
+    return {
+      ...baseScene,
+      stage: classifySceneStage(baseScene, persona, idx, scenes.length),
+      imageDataUri: s.imageDataUri || null,
+    };
+  });
 
   // Pack minimal JSON data into the stage so zero external fetches happen during render.
   const payloadJson = JSON.stringify({
@@ -165,14 +171,15 @@ export function buildMotionStageHTML({ title, format, width, height, tone, total
     tone,
     totalDuration,
     theme,
+    persona,
     scenes: enrichedScenes,
   }).replace(/</g, '\\u003c');
 
-  const padX = isVertical ? 54 : isSquare ? 68 : 88;
-  const topSafe = isVertical ? 88 : 54;
-  const bottomSafe = isVertical ? 148 : 86;
-  const titleSize = isVertical ? 54 : isSquare ? 52 : 58;
-  const captionSize = isVertical ? 34 : isSquare ? 30 : 32;
+  const padX = isVertical ? 48 : isSquare ? 56 : 72;
+  const topSafe = isVertical ? 84 : 50;
+  const bottomSafe = isVertical ? 148 : 82;
+  const titleSize = isVertical ? 46 : isSquare ? 44 : 50;
+  const captionSize = isVertical ? 32 : isSquare ? 28 : 30;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -301,14 +308,20 @@ export function buildMotionStageHTML({ title, format, width, height, tone, total
     align-items: center;
     gap: 10px;
     padding: 8px 16px;
+    max-width: 78%;
     border-radius: 999px;
     background: rgba(255,255,255,0.07);
     border: 1px solid rgba(255,255,255,0.14);
-    font-size: ${isVertical ? 18 : 15}px;
+    font-size: ${isVertical ? 17 : 14}px;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: ${theme.text};
+  }
+  #brand-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .brand-dot {
     width: 10px;
@@ -329,19 +342,42 @@ export function buildMotionStageHTML({ title, format, width, height, tone, total
     letter-spacing: 0.06em;
   }
 
-  /* Main content layer */
+  /* Main content layer: balanced illustrated stage (copy + animated actor/props) */
   #scene-stage {
     position: absolute;
-    top: ${topSafe + 34}px;
+    top: ${topSafe + 30}px;
     left: ${padX}px;
     right: ${padX}px;
-    bottom: ${bottomSafe + 150}px;
+    bottom: ${bottomSafe + 132}px;
+    display: ${isVertical ? 'flex' : 'grid'};
+    ${isVertical
+      ? 'flex-direction: column-reverse; justify-content: center; align-items: center; gap: 18px;'
+      : `grid-template-columns: ${isSquare ? '1.06fr 0.94fr' : '1.14fr 0.86fr'}; gap: ${isSquare ? 24 : 34}px; align-items: center;`}
+    z-index: 10;
+  }
+
+  #scene-copy {
+    min-width: 0;
     display: flex;
     flex-direction: column;
     justify-content: center;
     align-items: ${isVertical ? 'center' : 'flex-start'};
     text-align: ${isVertical ? 'center' : 'left'};
-    z-index: 10;
+  }
+
+  #actor-stage {
+    width: 100%;
+    height: ${isVertical ? '360px' : isSquare ? '440px' : '410px'};
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  #actor-stage svg {
+    width: 100%;
+    height: 100%;
+    max-width: ${isVertical ? '440px' : '500px'};
+    overflow: visible;
   }
 
   #scene-kicker {
@@ -366,10 +402,10 @@ export function buildMotionStageHTML({ title, format, width, height, tone, total
     line-height: 1.09;
     letter-spacing: -0.025em;
     color: ${theme.text};
-    max-width: ${isVertical ? '100%' : '88%'};
+    max-width: 100%;
     text-wrap: balance;
     text-shadow: 0 10px 40px rgba(0,0,0,0.42);
-    margin-bottom: ${isVertical ? 28 : 22}px;
+    margin-bottom: ${isVertical ? 20 : 18}px;
   }
 
   #scene-accent-bar {
@@ -377,14 +413,14 @@ export function buildMotionStageHTML({ title, format, width, height, tone, total
     height: 6px;
     border-radius: 999px;
     background: linear-gradient(90deg, ${theme.accent}, ${theme.accent2});
-    margin-bottom: ${isVertical ? 32 : 26}px;
+    margin-bottom: ${isVertical ? 22 : 20}px;
     transform-origin: ${isVertical ? 'center' : 'left'};
   }
 
   /* Dynamic visual storytelling widget */
   #visual-slot {
     width: 100%;
-    max-width: ${isVertical ? '100%' : '92%'};
+    max-width: 100%;
     display: flex;
     justify-content: ${isVertical ? 'center' : 'flex-start'};
   }
@@ -671,11 +707,14 @@ export function buildMotionStageHTML({ title, format, width, height, tone, total
   </div>
 
   <div id="scene-stage">
-    <div id="scene-kicker"></div>
-    <h1 id="scene-title"></h1>
-    <div id="scene-accent-bar"></div>
-    <div id="visual-slot"></div>
-    <div id="eq-bar"></div>
+    <div id="scene-copy">
+      <div id="scene-kicker"></div>
+      <h1 id="scene-title"></h1>
+      <div id="scene-accent-bar"></div>
+      <div id="visual-slot"></div>
+      <div id="eq-bar"></div>
+    </div>
+    <div id="actor-stage"></div>
   </div>
 
   <div id="caption-wrap">
@@ -750,14 +789,15 @@ const kickerEl = document.getElementById('scene-kicker');
 const titleEl = document.getElementById('scene-title');
 const accentBarEl = document.getElementById('scene-accent-bar');
 const visualSlot = document.getElementById('visual-slot');
+const actorStage = document.getElementById('actor-stage');
 const eqBarEl = document.getElementById('eq-bar');
 const captionBox = document.getElementById('caption-box');
 const progressTrack = document.getElementById('progress-track');
 const progressFill = document.getElementById('progress-fill');
 const progressTime = document.getElementById('progress-time');
 
-// Short display title for HUD
-const shortTitle = (DATA.title || 'CreatorOS Studio').split(':')[0].slice(0, 28);
+// Display title for HUD without aggressive truncation
+const shortTitle = (DATA.title || 'CreatorOS Studio').split(':')[0].slice(0, 64);
 brandTitleEl.textContent = shortTitle;
 
 // Build equalizer bars
@@ -803,6 +843,8 @@ for (const s of scenes) {
 
 let renderedSceneIdx = -1;
 let renderedChunkIdx = -1;
+
+${ACTOR_STAGE_RUNTIME_JS}
 
 function buildVisualHTML(scene) {
   const v = scene.visual || { kind: 'pulse', text: scene.section };
@@ -886,6 +928,7 @@ window.__seekTo = function(tRaw) {
     kickerEl.textContent = secLabel;
     titleEl.textContent = scene.section || ('Scene ' + (scene.index + 1));
     visualSlot.innerHTML = buildVisualHTML(scene);
+    actorStage.innerHTML = buildActorStageSVG(scene, DATA.theme, DATA.persona);
     if (scene.imageDataUri) {
       bgPhoto.src = scene.imageDataUri;
       bgPhotoWrap.style.opacity = '0.52';
@@ -949,6 +992,10 @@ window.__seekTo = function(tRaw) {
     eqCols[i].style.height = h.toFixed(1) + 'px';
     eqCols[i].style.opacity = (0.42 + 0.58 * clamp(amp * 1.8)).toFixed(2);
   }
+
+  // Drive animated characters, lip-sync, gestures & scene props
+  actorStage.style.opacity = exitP.toFixed(3);
+  updateActorStage(t, localT, localDur, amp, scene);
 
   // Word-by-word karaoke caption synced to edge-tts WordBoundary
   const chunks = scene._chunks || [];

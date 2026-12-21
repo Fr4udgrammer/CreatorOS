@@ -53,6 +53,7 @@ func API(route *routing.Router, cfg *config.Config) {
 	v1.Post("/ai-providers/{provider}/test", providers.Test)
 
 	v1.Get("/topics", topics.Index)
+	v1.Get("/topics/trending", topics.Trending)
 	v1.Get("/topics/{topic}", topics.Show)
 	v1.Post("/topics/generate", topics.GenerateAPI).
 		Middleware(middleware.ThrottlePerMinute(20).WithBucket("ai-api"))

@@ -27,8 +27,8 @@ type RunCreatorJob struct {
 
 func (RunCreatorJob) JobOptions() queue.Options {
 	return queue.Options{
-		Tries:   6,
-		Timeout: 3 * time.Minute,
+		Tries:   3,
+		Timeout: 12 * time.Minute,
 		Backoff: []time.Duration{15 * time.Second, 30 * time.Second},
 	}
 }
@@ -371,7 +371,7 @@ func executeTopicGenerate(ctx context.Context, job models.CreatorJob) error {
 		ModelName:              ai.SelectedModelName(job),
 		UseEnvironmentFallback: ai.UsesEnvironmentFallback(job),
 		SchemaName:             "topics",
-		Instructions: "You are the CreatorOS Topic Discovery Agent. Propose original, useful YouTube explainer topics. " +
+		Instructions: "You are the CreatorOS Topic Discovery Agent. Propose original, engaging YouTube video topics matching the requested niche and format (such as finance, jokes/comedy, history, tech, science, storytelling, or explainers). " +
 			"Avoid clickbait, unsupported claims, repetitive templates, and ideas that depend on copying a creator. " +
 			"Score each idea 1-10 for audience value, originality, evergreen potential, and production feasibility.",
 		Payload: map[string]any{
