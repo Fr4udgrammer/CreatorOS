@@ -106,7 +106,7 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 		TopicID:   &topic.ID,
 		Hook:      "video_renderer.render",
 		Summary:   fmt.Sprintf("Render %s (%s, %s)", script.Title, format, tone),
-		Timeout:   5 * time.Minute,
+		Timeout:   10 * time.Minute,
 		Input: map[string]any{
 			"project_id": project.ID.String(),
 			"format":     format,

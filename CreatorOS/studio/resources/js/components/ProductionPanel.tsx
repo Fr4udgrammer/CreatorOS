@@ -306,12 +306,19 @@ export function ProductionPanel({
                     )}
 
                     {project.output_path && (
-                        <video
-                            controls
-                            preload="metadata"
-                            src={`/video-projects/${project.id}/media`}
-                            className="max-h-[300px] w-full rounded-xl border border-line bg-ink"
-                        />
+                        <div className="space-y-2">
+                            <video
+                                key={project.updated_at}
+                                controls
+                                preload="metadata"
+                                src={`/video-projects/${project.id}/media?v=${encodeURIComponent(project.updated_at || '')}`}
+                                className="mx-auto max-h-[480px] w-full rounded-xl border border-line bg-ink"
+                            />
+                            <p className="text-[11px] text-muted">
+                                Rendered with Chromium 24fps motion graphics, neural voiceover, synced word-by-word
+                                captions, ambient music bed, and -14 LUFS loudness mastering.
+                            </p>
+                        </div>
                     )}
 
                     {/* YouTube Draft Publish via n8n */}
