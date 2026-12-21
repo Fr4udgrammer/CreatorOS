@@ -188,6 +188,7 @@ func (j RunCreatorJob) Handle(ctx context.Context) error {
 			_, _ = model.Query[models.CreatorJob]().
 				WhereEq("id", job.ID).
 				WhereEq("tenant_id", job.TenantID).
+				WhereEq("cancel_requested", false).
 				Update(ctx, db.Values{
 					"status":        models.JobQueued,
 					"run_after":     runAfter,
@@ -199,6 +200,7 @@ func (j RunCreatorJob) Handle(ctx context.Context) error {
 		_, _ = model.Query[models.CreatorJob]().
 			WhereEq("id", job.ID).
 			WhereEq("tenant_id", job.TenantID).
+			WhereEq("cancel_requested", false).
 			Update(ctx, db.Values{
 				"status":        models.JobFailed,
 				"error_message": msg,
@@ -227,6 +229,7 @@ func (j RunCreatorJob) Handle(ctx context.Context) error {
 			_, _ = model.Query[models.CreatorJob]().
 				WhereEq("id", job.ID).
 				WhereEq("tenant_id", job.TenantID).
+				WhereEq("cancel_requested", false).
 				Update(ctx, db.Values{
 					"status":        models.JobQueued,
 					"run_after":     runAfter,
@@ -238,6 +241,7 @@ func (j RunCreatorJob) Handle(ctx context.Context) error {
 		_, _ = model.Query[models.CreatorJob]().
 			WhereEq("id", job.ID).
 			WhereEq("tenant_id", job.TenantID).
+			WhereEq("cancel_requested", false).
 			Update(ctx, db.Values{
 				"status":        models.JobFailed,
 				"error_message": msg,
@@ -259,6 +263,7 @@ func (j RunCreatorJob) Handle(ctx context.Context) error {
 			_, _ = model.Query[models.CreatorJob]().
 				WhereEq("id", job.ID).
 				WhereEq("tenant_id", job.TenantID).
+				WhereEq("cancel_requested", false).
 				Update(ctx, db.Values{
 					"status":        models.JobQueued,
 					"run_after":     runAfter,
@@ -270,6 +275,7 @@ func (j RunCreatorJob) Handle(ctx context.Context) error {
 		_, _ = model.Query[models.CreatorJob]().
 			WhereEq("id", job.ID).
 			WhereEq("tenant_id", job.TenantID).
+			WhereEq("cancel_requested", false).
 			Update(ctx, db.Values{
 				"status":        models.JobFailed,
 				"error_message": msg,
@@ -283,6 +289,7 @@ func (j RunCreatorJob) Handle(ctx context.Context) error {
 	_, _ = model.Query[models.CreatorJob]().
 		WhereEq("id", job.ID).
 		WhereEq("tenant_id", job.TenantID).
+		WhereEq("cancel_requested", false).
 		Update(ctx, db.Values{
 			"status":        models.JobFailed,
 			"error_message": msg,

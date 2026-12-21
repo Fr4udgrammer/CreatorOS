@@ -23,12 +23,22 @@ const (
 )
 
 type ProductionShot struct {
-	Section            string   `json:"section"`
-	NarrationCue       string   `json:"narration_cue"`
-	VisualBrief        string   `json:"visual_brief"`
-	SuggestedAssetType string   `json:"suggested_asset_type"`
-	DurationSeconds    int      `json:"duration_seconds"`
-	OnScreenText       []string `json:"on_screen_text"`
+	Section             string   `json:"section"`
+	NarrationCue        string   `json:"narration_cue"`
+	VisualBrief         string   `json:"visual_brief"`
+	SuggestedAssetType  string   `json:"suggested_asset_type"`
+	DurationSeconds     int      `json:"duration_seconds"`
+	OnScreenText        []string `json:"on_screen_text"`
+	VisualSVG           string   `json:"visual_svg,omitempty"`
+	VisualSummary       string   `json:"visual_summary,omitempty"`
+	VisualBGTop         string   `json:"visual_bg_top,omitempty"`
+	VisualBGBottom      string   `json:"visual_bg_bottom,omitempty"`
+	VisualCaptionColor  string   `json:"visual_caption_color,omitempty"`
+	VisualCaptionStroke string   `json:"visual_caption_stroke,omitempty"`
+	VisualMotion        string   `json:"visual_motion,omitempty"`
+	VisualFormat        string   `json:"visual_format,omitempty"`
+	VisualTone          string   `json:"visual_tone,omitempty"`
+	VisualModel         string   `json:"visual_model,omitempty"`
 }
 
 type QCReport struct {

@@ -87,7 +87,17 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 	}
 	tone, _ := payload["tone"].(string)
 	if tone == "" {
-		tone = "polished"
+		tone = "cartoon"
+	}
+	regenerateVisuals, _ := payload["regenerate_visuals"].(bool)
+
+	restoreStatus := project.Status
+	if restoreStatus == models.ProjectRendering {
+		if project.OutputPath != nil && strings.TrimSpace(*project.OutputPath) != "" {
+			restoreStatus = models.ProjectDraftRendered
+		} else {
+			restoreStatus = models.ProjectReadyToRender
+		}
 	}
 
 	_, _ = model.Query[models.VideoProject]().
@@ -97,6 +107,94 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 			"status":     models.ProjectRendering,
 			"updated_at": date.Now(ctx),
 		})
+
+	setJobProgress := func(pCtx context.Context, msg string) {
+		if pCtx.Err() != nil {
+			return
+		}
+		_, _ = db.Exec(pCtx,
+			`UPDATE jobs SET payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{_progress}', to_jsonb(CAST(? AS text)), true) WHERE id = ? AND tenant_id = ?`,
+			msg, job.ID, job.TenantID,
+		)
+	}
+
+	shotPlan := project.ShotPlan.V
+	var reqAIProviderID *uuid.UUID
+	if rawAIID, _ := payload["provider_config_id"].(string); strings.TrimSpace(rawAIID) != "" {
+		if parsed, pErr := uuid.Parse(strings.TrimSpace(rawAIID)); pErr == nil {
+			reqAIProviderID = &parsed
+		}
+	}
+	aiPlan, aiPlanErr := ai.SelectProviderPlan(ctx, job.TenantID, reqAIProviderID, false)
+	if aiPlanErr != nil && regenerateVisuals {
+		_, _ = model.Query[models.VideoProject]().
+			WhereEq("id", project.ID).
+			WhereEq("tenant_id", job.TenantID).
+			Update(ctx, db.Values{
+				"status":     restoreStatus,
+				"updated_at": date.Now(ctx),
+			})
+		return &ai.PermanentError{Message: fmt.Sprintf("No active AI provider configured to generate scene visuals: %v", aiPlanErr)}
+	}
+	if aiPlanErr == nil && aiPlan != nil && len(aiPlan.Candidates) > 0 && len(shotPlan) > 0 {
+		cand := aiPlan.Candidates[0]
+		var candCfgID *uuid.UUID
+		if cand.ConfigID != "" {
+			if parsed, pErr := uuid.Parse(cand.ConfigID); pErr == nil {
+				candCfgID = &parsed
+			}
+		}
+		// Avoid re-regenerating completed scenes when a job retries after partial progress was checkpointed.
+		forceRegen := regenerateVisuals && job.Attempts <= 1
+		visRes, visErr := ai.GenerateSceneVisuals(ctx, ai.SceneVisualRequest{
+			TenantID:         job.TenantID,
+			ProjectID:        project.ID,
+			JobID:            &job.ID,
+			ProviderConfigID: candCfgID,
+			ModelName:        cand.ModelName,
+			UseEnvFallback:   cand.EnvironmentFallback,
+			Channel:          channel,
+			Topic:            topic,
+			Script:           script,
+			Shots:            shotPlan,
+			Format:           format,
+			Tone:             tone,
+			ForceRegenerate:  forceRegen,
+			OnBatchSaved: func(bCtx context.Context, updatedShots []models.ProductionShot, _, _ int) error {
+				_, uErr := model.Query[models.VideoProject]().
+					WhereEq("id", project.ID).
+					WhereEq("tenant_id", job.TenantID).
+					Update(bCtx, db.Values{
+						"shot_plan":  db.NewJSON(updatedShots),
+						"updated_at": date.Now(bCtx),
+					})
+				return uErr
+			},
+			OnProgress: setJobProgress,
+		})
+		if visErr != nil {
+			_, _ = model.Query[models.VideoProject]().
+				WhereEq("id", project.ID).
+				WhereEq("tenant_id", job.TenantID).
+				Update(ctx, db.Values{
+					"status":     restoreStatus,
+					"updated_at": date.Now(ctx),
+				})
+			return visErr
+		}
+		shotPlan = visRes.Shots
+		if visRes.Generated > 0 {
+			_, _ = model.Query[models.VideoProject]().
+				WhereEq("id", project.ID).
+				WhereEq("tenant_id", job.TenantID).
+				Update(ctx, db.Values{
+					"shot_plan":  db.NewJSON(shotPlan),
+					"updated_at": date.Now(ctx),
+				})
+		}
+	}
+
+	setJobProgress(ctx, fmt.Sprintf("Rendering video via %s…", plugin.Slug))
 
 	res, err := plugins.Execute(ctx, plugins.ExecuteRequest{
 		TenantID:  job.TenantID,
@@ -120,7 +218,7 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 				"outline":   script.Outline.V,
 				"narration": script.Narration,
 			},
-			"shot_plan": project.ShotPlan.V,
+			"shot_plan": shotPlan,
 			"assets":    assets,
 		},
 	})
@@ -129,7 +227,7 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 			WhereEq("id", project.ID).
 			WhereEq("tenant_id", job.TenantID).
 			Update(ctx, db.Values{
-				"status":     project.Status,
+				"status":     restoreStatus,
 				"updated_at": date.Now(ctx),
 			})
 		return &ai.TransientError{Message: fmt.Sprintf("Plugin render failed: %v", err)}

@@ -102,9 +102,11 @@ func (f *SearchAssetsInput) Rules() validation.Rules {
 }
 
 type RenderProjectInput struct {
-	PluginID *string `json:"plugin_id"`
-	Format   string  `json:"format"`
-	Tone     string  `json:"tone"`
+	PluginID          *string `json:"plugin_id"`
+	ProviderConfigID  *string `json:"provider_config_id"`
+	Format            string  `json:"format"`
+	Tone              string  `json:"tone"`
+	RegenerateVisuals bool    `json:"regenerate_visuals"`
 }
 
 func (f *RenderProjectInput) Rules() validation.Rules {
@@ -511,10 +513,12 @@ func enqueueRenderProject(r *web.Request) (models.CreatorJob, bool, error) {
 		ProviderName:   &pName,
 		IdempotencyKey: r.Header.Get("Idempotency-Key"),
 		Payload: map[string]any{
-			"project_id": proj.ID.String(),
-			"plugin_id":  plugin.ID.String(),
-			"format":     format,
-			"tone":       tone,
+			"project_id":         proj.ID.String(),
+			"plugin_id":          plugin.ID.String(),
+			"provider_config_id": form.ProviderConfigID,
+			"format":             format,
+			"tone":               tone,
+			"regenerate_visuals": form.RegenerateVisuals,
 		},
 	})
 }

@@ -1,6 +1,31 @@
+import { buildAISceneStageHTML, hasAIVisualScenes } from './ai_stage.mjs';
+import { buildCartoonStageHTML } from './cartoon_stage.mjs';
 import { ACTOR_STAGE_RUNTIME_JS, classifySceneStage, detectStagePersona } from './stage_actors.mjs';
 
 export const TONE_THEMES = {
+  cartoon: {
+    name: 'Cartoon Story',
+    bg0: '#8fb2c1',
+    bg1: '#a6c4cf',
+    cardBg: 'rgba(247, 244, 226, 0.96)',
+    cardBorder: 'rgba(31, 35, 40, 0.35)',
+    accent: '#638464',
+    accent2: '#f4c430',
+    accentSoft: 'rgba(99, 132, 100, 0.16)',
+    text: '#1f2328',
+    muted: '#4b5563',
+    badgeText: '#1f2328',
+    orbA: 'rgba(255, 243, 160, 0.25)',
+    orbB: 'rgba(99, 132, 100, 0.18)',
+    orbC: 'rgba(255, 255, 255, 0.18)',
+    captionHighlight: '#ffe838',
+    voice: 'en-GB-RyanNeural',
+    rate: '+4%',
+    pitch: '+0Hz',
+    gridOpacity: 0,
+    letterbox: false,
+    musicChord: [130.81, 164.81, 196.0, 246.94],
+  },
   cinematic: {
     name: 'Cinematic',
     bg0: '#07070c',
@@ -145,6 +170,12 @@ function classifySceneVisual(scene) {
  * Renders ANY frame t in [0, totalDuration] purely from window.__seekTo(t).
  */
 export function buildMotionStageHTML({ title, format, width, height, tone, totalDuration, scenes, channel, topic }) {
+  if (hasAIVisualScenes(scenes)) {
+    return buildAISceneStageHTML({ title, format, width, height, tone, totalDuration, scenes });
+  }
+  if (tone === 'cartoon') {
+    return buildCartoonStageHTML({ title, format, width, height, totalDuration, scenes, channel, topic });
+  }
   const theme = TONE_THEMES[tone] || TONE_THEMES.cinematic;
   const isVertical = height > width;
   const isSquare = width === height;

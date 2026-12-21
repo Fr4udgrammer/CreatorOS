@@ -110,6 +110,16 @@ export interface ProductionShot {
     suggested_asset_type: string;
     duration_seconds: number;
     on_screen_text: string[];
+    visual_svg?: string;
+    visual_summary?: string;
+    visual_bg_top?: string;
+    visual_bg_bottom?: string;
+    visual_caption_color?: string;
+    visual_caption_stroke?: string;
+    visual_motion?: string;
+    visual_format?: string;
+    visual_tone?: string;
+    visual_model?: string;
 }
 
 export interface QCReport {
@@ -172,6 +182,7 @@ export interface CreatorJob {
     attempts: number;
     max_attempts: number;
     cancel_requested: boolean;
+    payload?: Record<string, unknown>;
     result: Record<string, unknown> | null;
     error_message: string | null;
     started_at: string | null;

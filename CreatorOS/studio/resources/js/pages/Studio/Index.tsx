@@ -363,8 +363,8 @@ export default function StudioIndex({
                     aria-live="polite"
                     className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo/30 bg-soft-indigo px-4 py-3 text-indigo"
                 >
-                    <div className="flex items-center gap-2.5 text-[13px] font-medium">
-                        <Loader2 className="size-4 animate-spin" />
+                    <div className="flex min-w-0 flex-wrap items-center gap-2.5 text-[13px] font-medium">
+                        <Loader2 className="size-4 shrink-0 animate-spin" />
                         <span>
                             {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
                                 ? 'Cancelling'
@@ -376,10 +376,31 @@ export default function StudioIndex({
                                     ? 'cancelling'
                                     : streamedJob.status}
                             </span>
+                            {streamedJob.attempts > 0 && streamedJob.max_attempts > 1 && (
+                                <span className="ml-1.5 font-mono text-[11px] opacity-80">
+                                    attempt {streamedJob.attempts}/{streamedJob.max_attempts}
+                                </span>
+                            )}
                         </span>
+                        {typeof streamedJob.payload?._progress === 'string' &&
+                            streamedJob.payload._progress.trim() !== '' && (
+                                <span className="rounded bg-white/70 px-2 py-0.5 text-[12px] font-medium">
+                                    {streamedJob.payload._progress}
+                                </span>
+                            )}
                         <span className="rounded bg-white/70 px-2 py-0.5 font-mono text-[11px] tabular-nums">
                             {elapsedSec}s
                         </span>
+                        {streamedJob.status === 'queued' &&
+                            streamedJob.attempts > 0 &&
+                            streamedJob.error_message && (
+                                <span
+                                    className="max-w-md truncate text-[11px] opacity-85"
+                                    title={streamedJob.error_message}
+                                >
+                                    Retrying after: {streamedJob.error_message}
+                                </span>
+                            )}
                     </div>
                     {canEdit && (
                         <button

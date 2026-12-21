@@ -51,7 +51,7 @@ export function ProductionPanel({
     const renderPlugins = plugins.filter((p) => p.category === 'video_renderer' && p.is_enabled);
     const [renderPluginId, setRenderPluginId] = useState<string>(renderPlugins[0]?.id ?? '');
     const [renderFormat, setRenderFormat] = useState<'landscape' | 'vertical' | 'square'>('landscape');
-    const [renderTone, setRenderTone] = useState<string>('polished');
+    const [renderTone, setRenderTone] = useState<string>('cartoon');
     const [publishPrivacy, setPublishPrivacy] = useState<YouTubePrivacy>(youtubeBinding?.default_privacy ?? 'private');
 
     const [assetQuery, setAssetQuery] = useState('');
@@ -273,6 +273,7 @@ export function ProductionPanel({
                                             onChange={(e) => setRenderTone(e.target.value)}
                                             className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-[12px] sm:w-auto sm:py-1.5"
                                         >
+                                            <option value="cartoon">Style: Cartoon Story</option>
                                             <option value="polished">Tone: Polished</option>
                                             <option value="cinematic">Tone: Cinematic</option>
                                             <option value="chaotic">Tone: Chaotic</option>
@@ -288,6 +289,7 @@ export function ProductionPanel({
                                                     plugin_id: renderPluginId || renderPlugins[0]?.id || null,
                                                     format: renderFormat,
                                                     tone: renderTone,
+                                                    regenerate_visuals: false,
                                                 },
                                                 { preserveScroll: true },
                                             )
@@ -297,6 +299,27 @@ export function ProductionPanel({
                                         <Film className="size-3.5" />
                                         {project.output_path ? 'Re-render MP4' : 'Render Draft MP4'}
                                     </button>
+                                    {project.output_path && (
+                                        <button
+                                            type="button"
+                                            title="Ask the AI Visual Art Director to draw brand-new custom characters, props, and diagrams for every scene"
+                                            onClick={() =>
+                                                router.post(
+                                                    `/video-projects/${project.id}/render`,
+                                                    {
+                                                        plugin_id: renderPluginId || renderPlugins[0]?.id || null,
+                                                        format: renderFormat,
+                                                        tone: renderTone,
+                                                        regenerate_visuals: true,
+                                                    },
+                                                    { preserveScroll: true },
+                                                )
+                                            }
+                                            className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-forest/30 bg-soft-forest px-3 py-2 text-[12px] font-semibold text-forest-dark hover:bg-forest hover:text-white sm:min-h-0 sm:w-auto sm:py-1.5"
+                                        >
+                                            New AI Art
+                                        </button>
+                                    )}
                                 </>
                             ) : (
                                 <p className="text-[12px] text-muted">
@@ -319,8 +342,8 @@ export function ProductionPanel({
                                 />
                             </div>
                             <p className="text-[11px] text-muted">
-                                Rendered with Chromium 24fps motion graphics, neural voiceover, synced word-by-word
-                                captions, ambient music bed, and -14 LUFS loudness mastering.
+                                Rendered with AI-generated scene characters, props &amp; diagrams at 24fps in Chromium,
+                                neural voiceover, synced word-by-word captions, ambient music bed, and -14 LUFS mastering.
                             </p>
                         </div>
                     )}
@@ -473,6 +496,18 @@ export function ProductionPanel({
                                         <p className="mt-1 text-[12px] text-muted">
                                             Cue: &ldquo;{shot.narration_cue}&rdquo;
                                         </p>
+                                        {shot.visual_svg && (
+                                            <p className="mt-1.5 rounded-lg border border-forest/20 bg-soft-forest/50 px-2.5 py-1 text-[11px] text-forest-dark">
+                                                <span className="font-semibold">AI scene art</span>
+                                                {shot.visual_model ? (
+                                                    <span className="font-mono text-[10px] opacity-75">
+                                                        {' '}
+                                                        ({shot.visual_model})
+                                                    </span>
+                                                ) : null}
+                                                {shot.visual_summary ? `: ${shot.visual_summary}` : ' ready'}
+                                            </p>
+                                        )}
                                     </div>
 
                                     {canEdit && (

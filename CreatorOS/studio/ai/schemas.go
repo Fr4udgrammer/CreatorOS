@@ -34,6 +34,22 @@ type ProductionPlan struct {
 	Shots []models.ProductionShot `json:"shots"`
 }
 
+type SceneVisualItem struct {
+	SceneNumber   int    `json:"scene_number"`
+	Summary       string `json:"summary"`
+	BGTop         string `json:"bg_top"`
+	BGBottom      string `json:"bg_bottom"`
+	CaptionColor  string `json:"caption_color"`
+	CaptionStroke string `json:"caption_stroke"`
+	Motion        string `json:"motion"`
+	SVGMarkup     string `json:"svg_markup"`
+}
+
+type SceneVisualBatch struct {
+	ArtDirection string            `json:"art_direction"`
+	Scenes       []SceneVisualItem `json:"scenes"`
+}
+
 type PingResult struct {
 	OK bool `json:"ok"`
 }
@@ -161,6 +177,34 @@ func schemaFor(target string) map[string]any {
 							"suggested_asset_type": map[string]any{"type": "string", "enum": []string{"video", "image", "graphic", "screen_recording", "animation"}},
 							"duration_seconds":     map[string]any{"type": "integer"},
 							"on_screen_text":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						},
+					},
+				},
+			},
+		}
+	case "scene_visuals":
+		return map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"art_direction", "scenes"},
+			"properties": map[string]any{
+				"art_direction": map[string]any{"type": "string"},
+				"scenes": map[string]any{
+					"type":     "array",
+					"minItems": 1,
+					"items": map[string]any{
+						"type":                 "object",
+						"additionalProperties": false,
+						"required":             []string{"scene_number", "summary", "bg_top", "bg_bottom", "caption_color", "caption_stroke", "motion", "svg_markup"},
+						"properties": map[string]any{
+							"scene_number":   map[string]any{"type": "integer"},
+							"summary":        map[string]any{"type": "string"},
+							"bg_top":         map[string]any{"type": "string"},
+							"bg_bottom":      map[string]any{"type": "string"},
+							"caption_color":  map[string]any{"type": "string"},
+							"caption_stroke": map[string]any{"type": "string"},
+							"motion":         map[string]any{"type": "string", "enum": []string{"float", "zoom_in", "pan_left", "pan_right", "bounce", "subtle"}},
+							"svg_markup":     map[string]any{"type": "string"},
 						},
 					},
 				},

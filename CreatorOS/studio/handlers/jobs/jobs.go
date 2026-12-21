@@ -123,6 +123,9 @@ func Stream(r *web.Request) *web.Response {
 
 		lastStatus := initial.Status
 		lastCancel := initial.CancelRequested
+		lastAttempts := initial.Attempts
+		lastProgress := jobProgress(initial)
+		lastError := ptrStr(initial.ErrorMessage)
 
 		for {
 			select {
@@ -136,12 +139,22 @@ func Stream(r *web.Request) *web.Response {
 				if qErr != nil {
 					return nil
 				}
-				if curr.Status != lastStatus || curr.CancelRequested != lastCancel || isTerminal(curr.Status) {
+				currProgress := jobProgress(curr)
+				currError := ptrStr(curr.ErrorMessage)
+				if curr.Status != lastStatus ||
+					curr.CancelRequested != lastCancel ||
+					curr.Attempts != lastAttempts ||
+					currProgress != lastProgress ||
+					currError != lastError ||
+					isTerminal(curr.Status) {
 					if err := sendEvent(curr); err != nil {
 						return err
 					}
 					lastStatus = curr.Status
 					lastCancel = curr.CancelRequested
+					lastAttempts = curr.Attempts
+					lastProgress = currProgress
+					lastError = currError
 				} else {
 					if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
 						return err
@@ -160,6 +173,23 @@ func Stream(r *web.Request) *web.Response {
 
 func isTerminal(s models.JobStatus) bool {
 	return s == models.JobSucceeded || s == models.JobFailed || s == models.JobCancelled
+}
+
+func jobProgress(j models.CreatorJob) string {
+	if j.Payload.V == nil {
+		return ""
+	}
+	if s, ok := j.Payload.V["_progress"].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func ptrStr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func cancelJob(r *web.Request) (models.CreatorJob, error) {

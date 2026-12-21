@@ -25,7 +25,7 @@ WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 
-COPY tts.py stage_actors.mjs template.mjs renderer.mjs server.mjs ./
+COPY tts.py ai_stage.mjs stage_actors.mjs cartoon_stage.mjs template.mjs renderer.mjs server.mjs ./
 
 RUN mkdir -p /data/renders /tmp/chrome-cache \
  && chown -R runner:runner /app /data/renders /tmp/chrome-cache

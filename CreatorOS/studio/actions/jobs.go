@@ -146,8 +146,11 @@ func CancelJob(ctx context.Context, tenantID, jobID uuid.UUID) (models.CreatorJo
 
 		now := date.Now(txCtx)
 		switch job.Status {
-		case models.JobQueued:
+		case models.JobQueued, models.JobRunning:
 			msg := "Cancelled before execution"
+			if job.Status == models.JobRunning {
+				msg = "Cancelled by user"
+			}
 			if err := model.Update(txCtx, &job, db.Values{
 				"status":           models.JobCancelled,
 				"cancel_requested": true,
@@ -156,17 +159,28 @@ func CancelJob(ctx context.Context, tenantID, jobID uuid.UUID) (models.CreatorJo
 			}); err != nil {
 				return err
 			}
+			if job.JobType == "plugin_render" && job.EntityType == "video_project" {
+				if proj, pErr := model.Query[models.VideoProject]().
+					WhereEq("id", job.EntityID).
+					WhereEq("tenant_id", tenantID).
+					First(txCtx); pErr == nil && proj.Status == models.ProjectRendering {
+					nextStatus := models.ProjectReadyToRender
+					if proj.OutputPath != nil && strings.TrimSpace(*proj.OutputPath) != "" {
+						nextStatus = models.ProjectDraftRendered
+					}
+					_, _ = model.Query[models.VideoProject]().
+						WhereEq("id", proj.ID).
+						WhereEq("tenant_id", tenantID).
+						Update(txCtx, db.Values{
+							"status":     nextStatus,
+							"updated_at": now,
+						})
+				}
+			}
 			job.Status = models.JobCancelled
 			job.CancelRequested = true
 			job.ErrorMessage = &msg
 			job.FinishedAt = &now
-		case models.JobRunning:
-			if err := model.Update(txCtx, &job, db.Values{
-				"cancel_requested": true,
-			}); err != nil {
-				return err
-			}
-			job.CancelRequested = true
 		}
 
 		result = job
@@ -185,12 +199,19 @@ func ReapStaleJobs(ctx context.Context) (int64, error) {
 
 	res, err := db.Exec(ctx, `
 UPDATE jobs
-SET status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END,
-    run_after = CASE WHEN attempts < max_attempts THEN ? ELSE run_after END,
-    finished_at = CASE WHEN attempts >= max_attempts THEN ? ELSE NULL END,
-    error_message = 'Worker restarted before job completed'
+SET status = CASE
+        WHEN cancel_requested = TRUE THEN 'cancelled'
+        WHEN attempts < max_attempts THEN 'queued'
+        ELSE 'failed'
+    END,
+    run_after = CASE WHEN cancel_requested = FALSE AND attempts < max_attempts THEN CAST(? AS timestamptz) ELSE run_after END,
+    finished_at = CASE WHEN cancel_requested = TRUE OR attempts >= max_attempts THEN CAST(? AS timestamptz) ELSE CAST(NULL AS timestamptz) END,
+    error_message = CASE
+        WHEN cancel_requested = TRUE THEN 'Cancelled by user'
+        ELSE 'Worker restarted before job completed'
+    END
 WHERE status = 'running'
-  AND started_at < ?
+  AND (cancel_requested = TRUE OR started_at < CAST(? AS timestamptz))
 `, requeueAt, date.Now(ctx), cutoff)
 	if err != nil {
 		return 0, err
