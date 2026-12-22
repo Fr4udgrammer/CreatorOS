@@ -117,38 +117,59 @@ func SupportsStructuredOutput(provider ProviderKind, modelName string) bool {
 }
 
 type AIProviderConfig struct {
-	ID              uuid.UUID    `json:"id"`
-	TenantID        uuid.UUID    `json:"tenant_id"`
-	CreatedByUserID *uuid.UUID   `json:"created_by_user_id"`
-	Provider        ProviderKind `json:"provider"`
-	DisplayName     string       `json:"display_name"`
-	ModelName       string       `json:"model_name"`
-	BaseURL         string       `json:"base_url"`
-	EncryptedAPIKey string       `json:"-"`
-	KeyHint         string       `json:"key_hint"`
-	IsDefault       bool         `json:"is_default"`
-	IsActive        bool         `json:"is_active"`
-	CreatedAt       time.Time    `json:"created_at" db:",default"`
-	UpdatedAt       time.Time    `json:"updated_at" db:",default"`
+	ID                uuid.UUID    `json:"id"`
+	TenantID          uuid.UUID    `json:"tenant_id"`
+	CreatedByUserID   *uuid.UUID   `json:"created_by_user_id"`
+	Provider          ProviderKind `json:"provider"`
+	DisplayName       string       `json:"display_name"`
+	ModelName         string       `json:"model_name"`
+	BaseURL           string       `json:"base_url"`
+	EncryptedAPIKey   string       `json:"-"`
+	KeyHint           string       `json:"key_hint"`
+	IsDefault         bool         `json:"is_default"`
+	IsActive          bool         `json:"is_active"`
+	DailyRequestLimit *int         `json:"daily_request_limit"`
+	DailyTokenLimit   *int         `json:"daily_token_limit"`
+	CreatedAt         time.Time    `json:"created_at" db:",default"`
+	UpdatedAt         time.Time    `json:"updated_at" db:",default"`
 }
 
 func (AIProviderConfig) TableName() string {
 	return "ai_provider_configs"
 }
 
+type ProviderUsageStats struct {
+	RequestsToday       int        `json:"requests_today"`
+	TokensToday         int64      `json:"tokens_today"`
+	FailedToday         int        `json:"failed_today"`
+	QuotaErrorsToday    int        `json:"quota_errors_today"`
+	Requests30d         int        `json:"requests_30d"`
+	Tokens30d           int64      `json:"tokens_30d"`
+	PromptTokens30d     int64      `json:"prompt_tokens_30d"`
+	CompletionTokens30d int64      `json:"completion_tokens_30d"`
+	AvgLatencyMS        int        `json:"avg_latency_ms"`
+	LastUsedAt          *time.Time `json:"last_used_at"`
+	LastStatus          *string    `json:"last_status"`
+	LastError           *string    `json:"last_error"`
+	LimitReached        bool       `json:"limit_reached"`
+}
+
 type PublicAIProvider struct {
-	ID                uuid.UUID    `json:"id"`
-	Provider          ProviderKind `json:"provider"`
-	DisplayName       string       `json:"display_name"`
-	ModelName         string       `json:"model_name"`
-	BaseURL           string       `json:"base_url"`
-	KeyHint           string       `json:"key_hint"`
-	HasAPIKey         bool         `json:"has_api_key"`
-	SupportsWebSearch bool         `json:"supports_web_search"`
-	IsDefault         bool         `json:"is_default"`
-	IsActive          bool         `json:"is_active"`
-	CreatedAt         time.Time    `json:"created_at"`
-	UpdatedAt         time.Time    `json:"updated_at"`
+	ID                uuid.UUID           `json:"id"`
+	Provider          ProviderKind        `json:"provider"`
+	DisplayName       string              `json:"display_name"`
+	ModelName         string              `json:"model_name"`
+	BaseURL           string              `json:"base_url"`
+	KeyHint           string              `json:"key_hint"`
+	HasAPIKey         bool                `json:"has_api_key"`
+	SupportsWebSearch bool                `json:"supports_web_search"`
+	IsDefault         bool                `json:"is_default"`
+	IsActive          bool                `json:"is_active"`
+	DailyRequestLimit *int                `json:"daily_request_limit"`
+	DailyTokenLimit   *int                `json:"daily_token_limit"`
+	Usage             *ProviderUsageStats `json:"usage,omitempty"`
+	CreatedAt         time.Time           `json:"created_at"`
+	UpdatedAt         time.Time           `json:"updated_at"`
 }
 
 func (p AIProviderConfig) Public() PublicAIProvider {
@@ -163,6 +184,8 @@ func (p AIProviderConfig) Public() PublicAIProvider {
 		SupportsWebSearch: SupportsWebSearch(p.Provider, p.ModelName),
 		IsDefault:         p.IsDefault,
 		IsActive:          p.IsActive,
+		DailyRequestLimit: p.DailyRequestLimit,
+		DailyTokenLimit:   p.DailyTokenLimit,
 		CreatedAt:         p.CreatedAt,
 		UpdatedAt:         p.UpdatedAt,
 	}

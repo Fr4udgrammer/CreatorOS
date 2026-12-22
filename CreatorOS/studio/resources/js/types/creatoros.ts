@@ -325,6 +325,32 @@ export interface ProviderCatalogMeta {
     supports_web_search: boolean;
 }
 
+export interface ProviderUsageStats {
+    requests_today: number;
+    tokens_today: number;
+    failed_today: number;
+    quota_errors_today: number;
+    requests_30d: number;
+    tokens_30d: number;
+    prompt_tokens_30d: number;
+    completion_tokens_30d: number;
+    avg_latency_ms: number;
+    last_used_at: string | null;
+    last_status: string | null;
+    last_error: string | null;
+    limit_reached: boolean;
+}
+
+export interface ProviderUsageSummary {
+    active_providers: number;
+    disabled_providers: number;
+    requests_today: number;
+    tokens_today: number;
+    failed_today: number;
+    requests_30d: number;
+    tokens_30d: number;
+}
+
 export interface PublicAIProvider {
     id: string;
     provider: ProviderKind;
@@ -336,6 +362,9 @@ export interface PublicAIProvider {
     supports_web_search: boolean;
     is_default: boolean;
     is_active: boolean;
+    daily_request_limit: number | null;
+    daily_token_limit: number | null;
+    usage?: ProviderUsageStats | null;
     created_at: string;
     updated_at: string;
 }

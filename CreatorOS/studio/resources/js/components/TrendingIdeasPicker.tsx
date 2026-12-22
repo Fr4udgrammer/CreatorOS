@@ -12,7 +12,6 @@ export function TrendingIdeasPicker({ currentNiche, onApply }: TrendingIdeasPick
     const [categories, setCategories] = useState<TrendingCategory[]>(FALLBACK_TRENDING_CATEGORIES);
     const [selectedCategory, setSelectedCategory] = useState<string>('all');
     const [suggestions, setSuggestions] = useState<TrendingSuggestion[]>([]);
-    const [liveCount, setLiveCount] = useState<number>(0);
     const [loading, setLoading] = useState<boolean>(true);
     const [refreshing, setRefreshing] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
@@ -43,7 +42,6 @@ export function TrendingIdeasPicker({ currentNiche, onApply }: TrendingIdeasPick
                 setCategories(data.categories);
             }
             setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
-            setLiveCount(typeof data.live_count === 'number' ? data.live_count : 0);
         } catch {
             setError('Unable to refresh live trends.');
         } finally {
@@ -77,12 +75,6 @@ export function TrendingIdeasPicker({ currentNiche, onApply }: TrendingIdeasPick
                 <div className="flex items-center gap-1.5">
                     <TrendingUp className="size-3.5 text-forest" />
                     <span className="text-[12px] font-semibold text-ink">Trending content</span>
-                    {liveCount > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-soft-forest px-1.5 py-0.5 font-mono text-[10px] font-medium text-forest-dark tabular-nums">
-                            <span className="size-1.5 rounded-full bg-forest" />
-                            {liveCount} live
-                        </span>
-                    )}
                 </div>
                 <button
                     type="button"

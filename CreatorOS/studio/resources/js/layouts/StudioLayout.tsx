@@ -89,9 +89,6 @@ export default function StudioLayout({
                             <span>
                                 Creator<span className="font-normal text-muted">OS</span>
                             </span>
-                            <span className="hidden rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[11px] font-medium text-ink-secondary sm:inline-block">
-                                Studio · Go
-                            </span>
                         </Link>
 
                         {user && (

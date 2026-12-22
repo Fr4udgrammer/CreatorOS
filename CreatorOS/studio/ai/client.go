@@ -119,6 +119,37 @@ func SelectProviderPlan(ctx context.Context, tenantID uuid.UUID, requestedID *uu
 		return nil, errors.New("Selected AI provider configuration was not found or is disabled")
 	}
 
+	hasAnyLimit := false
+	for _, cfg := range configs {
+		if (cfg.DailyRequestLimit != nil && *cfg.DailyRequestLimit > 0) ||
+			(cfg.DailyTokenLimit != nil && *cfg.DailyTokenLimit > 0) {
+			hasAnyLimit = true
+			break
+		}
+	}
+	var usageByProvider map[uuid.UUID]dailyProviderUsage
+	if hasAnyLimit {
+		usageByProvider, err = loadTodayProviderUsage(ctx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	eligibleConfigs := make([]models.AIProviderConfig, 0, len(configs))
+	skippedByLimit := false
+	for _, cfg := range configs {
+		u := usageByProvider[cfg.ID]
+		if providerDailyLimitReached(cfg, u.RequestsToday, u.TokensToday) {
+			if requestedID != nil {
+				return nil, fmt.Errorf("AI provider %q has reached its daily usage limit. Raise the limit or switch providers in AI Keys.", cfg.DisplayName)
+			}
+			skippedByLimit = true
+			continue
+		}
+		eligibleConfigs = append(eligibleConfigs, cfg)
+	}
+	configs = eligibleConfigs
+
 	var primary []ProviderCandidate
 	var alternate []ProviderCandidate
 	for _, cfg := range configs {
@@ -172,12 +203,53 @@ func SelectProviderPlan(ctx context.Context, tenantID uuid.UUID, requestedID *uu
 
 	plan.Candidates = append(primary, alternate...)
 	if len(plan.Candidates) == 0 {
+		if skippedByLimit {
+			return nil, errors.New("All active AI providers have reached their daily usage limits. Raise a limit or enable another provider in AI Keys.")
+		}
 		if needsWebSearch {
 			return nil, errors.New("No active AI provider is configured for web research. Add a provider in AI Keys (OpenAI, Gemini, Anthropic, Groq/OpenAI-compatible, or Ollama).")
 		}
 		return nil, errors.New("No active AI provider is configured. Add an API key or Ollama endpoint in AI Providers.")
 	}
 	return plan, nil
+}
+
+type dailyProviderUsage struct {
+	ProviderConfigID uuid.UUID `db:"provider_config_id"`
+	RequestsToday    int       `db:"requests_today"`
+	TokensToday      int64     `db:"tokens_today"`
+}
+
+func loadTodayProviderUsage(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]dailyProviderUsage, error) {
+	dayStart := date.Now(ctx).UTC().Truncate(24 * time.Hour)
+	rows, err := db.Select[dailyProviderUsage](ctx, `
+SELECT provider_config_id,
+       COUNT(*)::int AS requests_today,
+       COALESCE(SUM(COALESCE(total_tokens, 0)), 0)::bigint AS tokens_today
+FROM agent_runs
+WHERE tenant_id = ?
+  AND provider_config_id IS NOT NULL
+  AND started_at >= CAST(? AS timestamptz)
+GROUP BY provider_config_id
+`, tenantID, dayStart)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]dailyProviderUsage, len(rows))
+	for _, r := range rows {
+		out[r.ProviderConfigID] = r
+	}
+	return out, nil
+}
+
+func providerDailyLimitReached(cfg models.AIProviderConfig, requestsToday int, tokensToday int64) bool {
+	if cfg.DailyRequestLimit != nil && *cfg.DailyRequestLimit > 0 && requestsToday >= *cfg.DailyRequestLimit {
+		return true
+	}
+	if cfg.DailyTokenLimit != nil && *cfg.DailyTokenLimit > 0 && tokensToday >= int64(*cfg.DailyTokenLimit) {
+		return true
+	}
+	return false
 }
 
 func ProviderCandidateForAttempt(job models.CreatorJob) (ProviderCandidate, bool) {

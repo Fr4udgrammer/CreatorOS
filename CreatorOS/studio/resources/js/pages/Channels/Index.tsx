@@ -34,7 +34,6 @@ export default function ChannelsIndex(props: Props) {
     const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
     const [autoFilledName, setAutoFilledName] = useState<string>('');
     const [trendingPreview, setTrendingPreview] = useState<TrendingSuggestion[]>([]);
-    const [trendingLiveCount, setTrendingLiveCount] = useState<number>(0);
     const [loadingTrends, setLoadingTrends] = useState<boolean>(false);
     const [trendsError, setTrendsError] = useState<string | null>(null);
 
@@ -113,7 +112,6 @@ export default function ChannelsIndex(props: Props) {
                 setCategories(data.categories.filter((c) => c.slug !== 'all'));
             }
             setTrendingPreview(Array.isArray(data.suggestions) ? data.suggestions : []);
-            setTrendingLiveCount(typeof data.live_count === 'number' ? data.live_count : 0);
         } catch {
             setTrendsError('Unable to load live trends.');
         } finally {
@@ -154,7 +152,6 @@ export default function ChannelsIndex(props: Props) {
         setSelectedPreset(null);
         setAutoFilledName('');
         setTrendingPreview([]);
-        setTrendingLiveCount(0);
         setTrendsError(null);
         form.setData({
             name: ch.name,
@@ -170,7 +167,6 @@ export default function ChannelsIndex(props: Props) {
         setSelectedPreset(null);
         setAutoFilledName('');
         setTrendingPreview([]);
-        setTrendingLiveCount(0);
         setTrendsError(null);
         form.reset();
         form.setData('language', 'en');
@@ -439,12 +435,6 @@ export default function ChannelsIndex(props: Props) {
                                         <span className="text-[12px] font-semibold text-ink">
                                             {editingId ? 'Apply a trending niche' : 'Start from a trending niche'}
                                         </span>
-                                        {trendingLiveCount > 0 && (
-                                            <span className="inline-flex items-center gap-1 rounded-full bg-soft-forest px-1.5 py-0.5 font-mono text-[10px] font-medium text-forest-dark tabular-nums">
-                                                <span className="size-1.5 rounded-full bg-forest" />
-                                                {trendingLiveCount} live
-                                            </span>
-                                        )}
                                     </div>
                                     {selectedPreset && (
                                         <button

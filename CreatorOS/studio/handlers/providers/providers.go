@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 	"uuid"
 
 	"go.laravel.com/auth"
@@ -26,12 +27,14 @@ import (
 )
 
 type StoreProvider struct {
-	Provider    models.ProviderKind `json:"provider"`
-	DisplayName string              `json:"display_name"`
-	ModelName   string              `json:"model_name"`
-	APIKey      string              `json:"api_key"`
-	BaseURL     string              `json:"base_url"`
-	IsDefault   bool                `json:"is_default"`
+	Provider          models.ProviderKind `json:"provider"`
+	DisplayName       string              `json:"display_name"`
+	ModelName         string              `json:"model_name"`
+	APIKey            string              `json:"api_key"`
+	BaseURL           string              `json:"base_url"`
+	IsDefault         bool                `json:"is_default"`
+	DailyRequestLimit *int                `json:"daily_request_limit"`
+	DailyTokenLimit   *int                `json:"daily_token_limit"`
 }
 
 func (f *StoreProvider) Rules() validation.Rules {
@@ -51,13 +54,15 @@ func (f *StoreProvider) Rules() validation.Rules {
 }
 
 type UpdateProvider struct {
-	Provider    validation.Sometimes[models.ProviderKind] `json:"provider"`
-	DisplayName validation.Sometimes[string]              `json:"display_name"`
-	ModelName   validation.Sometimes[string]              `json:"model_name"`
-	APIKey      validation.Sometimes[*string]             `json:"api_key"`
-	BaseURL     validation.Sometimes[*string]             `json:"base_url"`
-	IsDefault   validation.Sometimes[bool]                `json:"is_default"`
-	IsActive    validation.Sometimes[bool]                `json:"is_active"`
+	Provider          validation.Sometimes[models.ProviderKind] `json:"provider"`
+	DisplayName       validation.Sometimes[string]              `json:"display_name"`
+	ModelName         validation.Sometimes[string]              `json:"model_name"`
+	APIKey            validation.Sometimes[*string]             `json:"api_key"`
+	BaseURL           validation.Sometimes[*string]             `json:"base_url"`
+	IsDefault         validation.Sometimes[bool]                `json:"is_default"`
+	IsActive          validation.Sometimes[bool]                `json:"is_active"`
+	DailyRequestLimit validation.Sometimes[*int]                `json:"daily_request_limit"`
+	DailyTokenLimit   validation.Sometimes[*int]                `json:"daily_token_limit"`
 }
 
 func (f *UpdateProvider) Rules() validation.Rules {
@@ -292,18 +297,151 @@ func Test(r *web.Request) *web.Response {
 	return web.JSON(map[string]any{"result": result})
 }
 
+type providerUsageAggRow struct {
+	ProviderConfigID    uuid.UUID  `db:"provider_config_id"`
+	RequestsToday       int        `db:"requests_today"`
+	TokensToday         int64      `db:"tokens_today"`
+	FailedToday         int        `db:"failed_today"`
+	QuotaErrorsToday    int        `db:"quota_errors_today"`
+	Requests30d         int        `db:"requests_30d"`
+	Tokens30d           int64      `db:"tokens_30d"`
+	PromptTokens30d     int64      `db:"prompt_tokens_30d"`
+	CompletionTokens30d int64      `db:"completion_tokens_30d"`
+	AvgLatencyMS        int        `db:"avg_latency_ms"`
+	LastUsedAt          *time.Time `db:"last_used_at"`
+}
+
+type providerLatestRunRow struct {
+	ProviderConfigID uuid.UUID `db:"provider_config_id"`
+	Status           string    `db:"status"`
+	ErrorMessage     *string   `db:"error_message"`
+}
+
+type usageSummary struct {
+	ActiveProviders   int   `json:"active_providers"`
+	DisabledProviders int   `json:"disabled_providers"`
+	RequestsToday     int   `json:"requests_today"`
+	TokensToday       int64 `json:"tokens_today"`
+	FailedToday       int   `json:"failed_today"`
+	Requests30d       int   `json:"requests_30d"`
+	Tokens30d         int64 `json:"tokens_30d"`
+}
+
+func normalizeLimit(v *int) *int {
+	if v == nil || *v <= 0 {
+		return nil
+	}
+	val := *v
+	return &val
+}
+
 func listProvidersPayload(r *web.Request, tenantID uuid.UUID) (map[string]any, error) {
 	rows, err := model.Query[models.AIProviderConfig]().
 		WhereEq("tenant_id", tenantID).
+		OrderByDesc("is_active").
 		OrderByDesc("is_default").
 		Latest("created_at").
 		Get(r)
 	if err != nil {
 		return nil, err
 	}
+
+	now := date.Now(r).UTC()
+	dayStart := now.Truncate(24 * time.Hour)
+	window30d := now.Add(-30 * 24 * time.Hour)
+
+	aggRows, err := db.Select[providerUsageAggRow](r, `
+SELECT provider_config_id,
+       COUNT(*) FILTER (WHERE started_at >= CAST(? AS timestamptz))::int AS requests_today,
+       COALESCE(SUM(COALESCE(total_tokens, 0)) FILTER (WHERE started_at >= CAST(? AS timestamptz)), 0)::bigint AS tokens_today,
+       COUNT(*) FILTER (WHERE started_at >= CAST(? AS timestamptz) AND status = 'failed')::int AS failed_today,
+       COUNT(*) FILTER (
+           WHERE started_at >= CAST(? AS timestamptz)
+             AND status = 'failed'
+             AND (
+                 LOWER(COALESCE(error_message, '')) LIKE '%quota%'
+                 OR LOWER(COALESCE(error_message, '')) LIKE '%rate limit%'
+                 OR LOWER(COALESCE(error_message, '')) LIKE '%429%'
+             )
+       )::int AS quota_errors_today,
+       COUNT(*)::int AS requests_30d,
+       COALESCE(SUM(COALESCE(total_tokens, 0)), 0)::bigint AS tokens_30d,
+       COALESCE(SUM(COALESCE(prompt_tokens, 0)), 0)::bigint AS prompt_tokens_30d,
+       COALESCE(SUM(COALESCE(completion_tokens, 0)), 0)::bigint AS completion_tokens_30d,
+       COALESCE(ROUND(AVG(duration_ms))::int, 0) AS avg_latency_ms,
+       MAX(started_at) AS last_used_at
+FROM agent_runs
+WHERE tenant_id = ?
+  AND provider_config_id IS NOT NULL
+  AND started_at >= CAST(? AS timestamptz)
+GROUP BY provider_config_id
+`, dayStart, dayStart, dayStart, dayStart, tenantID, window30d)
+	if err != nil {
+		return nil, err
+	}
+	aggByID := make(map[uuid.UUID]providerUsageAggRow, len(aggRows))
+	for _, a := range aggRows {
+		aggByID[a.ProviderConfigID] = a
+	}
+
+	latestRows, err := db.Select[providerLatestRunRow](r, `
+SELECT DISTINCT ON (provider_config_id)
+       provider_config_id,
+       status,
+       error_message
+FROM agent_runs
+WHERE tenant_id = ?
+  AND provider_config_id IS NOT NULL
+  AND started_at >= CAST(? AS timestamptz)
+ORDER BY provider_config_id, started_at DESC
+`, tenantID, window30d)
+	if err != nil {
+		return nil, err
+	}
+	latestByID := make(map[uuid.UUID]providerLatestRunRow, len(latestRows))
+	for _, lr := range latestRows {
+		latestByID[lr.ProviderConfigID] = lr
+	}
+
+	summary := usageSummary{}
 	public := make([]models.PublicAIProvider, 0, len(rows))
 	for _, row := range rows {
-		public = append(public, row.Public())
+		if row.IsActive {
+			summary.ActiveProviders++
+		} else {
+			summary.DisabledProviders++
+		}
+		pub := row.Public()
+		agg := aggByID[row.ID]
+		stats := &models.ProviderUsageStats{
+			RequestsToday:       agg.RequestsToday,
+			TokensToday:         agg.TokensToday,
+			FailedToday:         agg.FailedToday,
+			QuotaErrorsToday:    agg.QuotaErrorsToday,
+			Requests30d:         agg.Requests30d,
+			Tokens30d:           agg.Tokens30d,
+			PromptTokens30d:     agg.PromptTokens30d,
+			CompletionTokens30d: agg.CompletionTokens30d,
+			AvgLatencyMS:        agg.AvgLatencyMS,
+			LastUsedAt:          agg.LastUsedAt,
+		}
+		if latest, ok := latestByID[row.ID]; ok {
+			st := latest.Status
+			stats.LastStatus = &st
+			stats.LastError = latest.ErrorMessage
+		}
+		if (row.DailyRequestLimit != nil && *row.DailyRequestLimit > 0 && stats.RequestsToday >= *row.DailyRequestLimit) ||
+			(row.DailyTokenLimit != nil && *row.DailyTokenLimit > 0 && stats.TokensToday >= int64(*row.DailyTokenLimit)) {
+			stats.LimitReached = true
+		}
+		pub.Usage = stats
+		public = append(public, pub)
+
+		summary.RequestsToday += stats.RequestsToday
+		summary.TokensToday += stats.TokensToday
+		summary.FailedToday += stats.FailedToday
+		summary.Requests30d += stats.Requests30d
+		summary.Tokens30d += stats.Tokens30d
 	}
 	svc := services.From(r)
 	var envModel *string
@@ -313,6 +451,7 @@ func listProvidersPayload(r *web.Request, tenantID uuid.UUID) (map[string]any, e
 	}
 	return map[string]any{
 		"providers":               public,
+		"usage_summary":           summary,
 		"env_fallback_configured": svc.Settings.OpenAIAPIKey != "",
 		"env_fallback_model":      envModel,
 		"catalog":                 models.ProviderCatalog,
@@ -382,19 +521,21 @@ func createProvider(r *web.Request) (models.PublicAIProvider, error) {
 
 		now := date.Now(txCtx)
 		cfg = models.AIProviderConfig{
-			ID:              uuid.NewV7(),
-			TenantID:        user.TenantID,
-			CreatedByUserID: createdBy,
-			Provider:        form.Provider,
-			DisplayName:     strings.TrimSpace(form.DisplayName),
-			ModelName:       strings.TrimSpace(form.ModelName),
-			BaseURL:         baseURL,
-			EncryptedAPIKey: encrypted,
-			KeyHint:         hint,
-			IsDefault:       form.IsDefault,
-			IsActive:        true,
-			CreatedAt:       now,
-			UpdatedAt:       now,
+			ID:                uuid.NewV7(),
+			TenantID:          user.TenantID,
+			CreatedByUserID:   createdBy,
+			Provider:          form.Provider,
+			DisplayName:       strings.TrimSpace(form.DisplayName),
+			ModelName:         strings.TrimSpace(form.ModelName),
+			BaseURL:           baseURL,
+			EncryptedAPIKey:   encrypted,
+			KeyHint:           hint,
+			IsDefault:         form.IsDefault,
+			IsActive:          true,
+			DailyRequestLimit: normalizeLimit(form.DailyRequestLimit),
+			DailyTokenLimit:   normalizeLimit(form.DailyTokenLimit),
+			CreatedAt:         now,
+			UpdatedAt:         now,
 		}
 		if err := model.Create(txCtx, &cfg); err != nil {
 			return err
@@ -503,6 +644,12 @@ func updateProvider(r *web.Request) (models.PublicAIProvider, error) {
 		if nextProvider == models.ProviderOpenAICompatible && strings.TrimSpace(nextBaseURL) == "" {
 			return &web.Error{Status: http.StatusUnprocessableEntity, Message: "Base URL is required for OpenAI-compatible providers."}
 		}
+		if form.DailyRequestLimit.Present {
+			values["daily_request_limit"] = normalizeLimit(form.DailyRequestLimit.Value)
+		}
+		if form.DailyTokenLimit.Present {
+			values["daily_token_limit"] = normalizeLimit(form.DailyTokenLimit.Value)
+		}
 		if form.APIKey.Present && form.APIKey.Value != nil && strings.TrimSpace(*form.APIKey.Value) != "" {
 			rawKey := strings.TrimSpace(*form.APIKey.Value)
 			enc, encErr := crypt.EncryptString(txCtx, rawKey)
@@ -532,7 +679,7 @@ func updateProvider(r *web.Request) (models.PublicAIProvider, error) {
 			Action:     "ai_provider.updated",
 			EntityType: &entType,
 			EntityID:   &entID,
-			Metadata:   map[string]any{"provider": updated.Provider, "is_default": updated.IsDefault},
+			Metadata:   map[string]any{"provider": updated.Provider, "is_default": updated.IsDefault, "is_active": updated.IsActive},
 			IPAddress:  audit.PtrString(r.IP()),
 			RequestID:  audit.PtrString(r.Header.Get("X-Request-ID")),
 		})

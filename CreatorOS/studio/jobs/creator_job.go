@@ -21,13 +21,15 @@ import (
 )
 
 type RunCreatorJob struct {
-	JobID    uuid.UUID `json:"job_id"`
-	TenantID uuid.UUID `json:"tenant_id"`
+	JobID       uuid.UUID `json:"job_id"`
+	TenantID    uuid.UUID `json:"tenant_id"`
+	MaxAttempts int       `json:"max_attempts,omitempty"`
 }
 
-func (RunCreatorJob) JobOptions() queue.Options {
+func (j RunCreatorJob) JobOptions() queue.Options {
+	tries := max(j.MaxAttempts, 6)
 	return queue.Options{
-		Tries:   3,
+		Tries:   tries,
 		Timeout: 12 * time.Minute,
 		Backoff: []time.Duration{15 * time.Second, 30 * time.Second},
 	}

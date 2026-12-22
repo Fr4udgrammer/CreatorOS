@@ -112,8 +112,9 @@ func EnqueueJob(ctx context.Context, in EnqueueInput) (models.CreatorJob, bool, 
 	}
 
 	if _, err := queue.Dispatch(ctx, jobs.RunCreatorJob{
-		JobID:    job.ID,
-		TenantID: job.TenantID,
+		JobID:       job.ID,
+		TenantID:    job.TenantID,
+		MaxAttempts: job.MaxAttempts,
 	}); err != nil {
 		return models.CreatorJob{}, false, err
 	}

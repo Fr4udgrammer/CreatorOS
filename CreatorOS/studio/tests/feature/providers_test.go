@@ -397,6 +397,9 @@ func TestGeminiQuota429FallbackAndCleanError(t *testing.T) {
 	if len(pushed) != 1 {
 		t.Fatalf("expected 1 pushed queue job, got %d", len(pushed))
 	}
+	if opts := pushed[0].Job.JobOptions(); opts.Tries < jobID.Job.MaxAttempts {
+		t.Fatalf("expected queue JobOptions().Tries (%d) >= job.MaxAttempts (%d)", opts.Tries, jobID.Job.MaxAttempts)
+	}
 
 	// Attempt 1 -> gemini-4-hydrogen (429) -> released
 	client.Attempt(pushed[0].Job).AssertReleased()
