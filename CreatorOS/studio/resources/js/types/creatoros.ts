@@ -445,4 +445,5 @@ export type SharedPageProps = {
     auth: {
         user: User | null;
     };
+    active_jobs?: CreatorJob[];
 };

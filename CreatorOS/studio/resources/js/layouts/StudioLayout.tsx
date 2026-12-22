@@ -1,6 +1,13 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { Activity, KeyRound, Layers, LogOut, Puzzle, Sparkles, UserCog, X } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { Activity, KeyRound, Layers, Loader2, LogOut, Puzzle, Sparkles, UserCog, X } from 'lucide-react';
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from 'react';
+import {
+    clearJobCompletion,
+    getJobStreamSnapshot,
+    resetJobStream,
+    subscribeJobStream,
+    syncWatchedJob,
+} from '../lib/jobStream';
 import type { SharedPageProps } from '../types/creatoros';
 
 interface StudioLayoutProps {
@@ -9,6 +16,18 @@ interface StudioLayoutProps {
     toastAction?: { label: string; onClick: () => void } | null;
     localToast?: string | null;
     onClearLocalToast?: () => void;
+}
+
+function formatElapsedDuration(totalSeconds: number): string {
+    const sec = Math.max(0, Math.floor(totalSeconds));
+    if (sec < 60) return `${sec}s`;
+    const hours = Math.floor(sec / 3600);
+    const minutes = Math.floor((sec % 3600) / 60);
+    const seconds = sec % 60;
+    if (hours > 0) {
+        return `${hours}h ${String(minutes).padStart(2, '0')}m ${String(seconds).padStart(2, '0')}s`;
+    }
+    return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
 }
 
 export default function StudioLayout({
@@ -20,24 +39,73 @@ export default function StudioLayout({
 }: StudioLayoutProps) {
     const page = usePage<SharedPageProps>();
     const user = page.props.auth?.user;
+    const canEdit = user?.role === 'admin' || user?.role === 'editor';
     const flashStatus = typeof page.flash?.status === 'string' ? page.flash.status : null;
     const flashError = typeof page.flash?.error === 'string' ? page.flash.error : null;
+    const flashJobId = typeof page.flash?.active_job_id === 'string' ? page.flash.active_job_id : null;
+    const currentActiveJob = page.props.active_jobs?.[0] ?? null;
+    const watchedJobId = flashJobId ?? currentActiveJob?.id ?? null;
+
+    const jobStream = useSyncExternalStore(subscribeJobStream, getJobStreamSnapshot, getJobStreamSnapshot);
+    const streamedJob = jobStream.job;
+    const elapsedSec = jobStream.elapsedSec;
+
+    const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+    const [jobToast, setJobToast] = useState<{ message: string; isError: boolean; openProviders: boolean } | null>(
+        null,
+    );
     const [dismissedFlash, setDismissedFlash] = useState<string | null>(null);
 
+    useEffect(() => {
+        if (!user) {
+            resetJobStream();
+            return;
+        }
+        syncWatchedJob(watchedJobId, currentActiveJob);
+    }, [user, watchedJobId, currentActiveJob?.id]);
+
+    useEffect(() => {
+        const notice = jobStream.completion;
+        if (!notice) return;
+        setJobToast({
+            message: notice.message,
+            isError: notice.status === 'failed',
+            openProviders: notice.openProviders,
+        });
+        clearJobCompletion(notice.id);
+        if (activeNav === 'studio') {
+            router.reload({
+                only: ['topics', 'total_topics', 'selected_detail', 'active_jobs'],
+            });
+        } else {
+            router.reload();
+        }
+    }, [jobStream.completion, activeNav]);
+
     const activeFlash = flashError ?? flashStatus;
-    const isErrorToast = !localToast && Boolean(flashError && flashError !== dismissedFlash);
-    const visibleMessage = localToast ?? (activeFlash && activeFlash !== dismissedFlash ? activeFlash : null);
+    const isErrorToast =
+        !localToast && (jobToast ? jobToast.isError : Boolean(flashError && flashError !== dismissedFlash));
+    const visibleMessage =
+        localToast ?? jobToast?.message ?? (activeFlash && activeFlash !== dismissedFlash ? activeFlash : null);
     const effectiveAction =
         toastAction ??
-        (isErrorToast && visibleMessage && /ai keys|provider|api key|model|web research/i.test(visibleMessage)
+        (jobToast?.openProviders
             ? {
                   label: 'Open AI Keys',
                   onClick: () => {
-                      setDismissedFlash(activeFlash);
+                      setJobToast(null);
                       router.visit('/providers');
                   },
               }
-            : null);
+            : isErrorToast && visibleMessage && /ai keys|provider|api key|model|web research/i.test(visibleMessage)
+              ? {
+                    label: 'Open AI Keys',
+                    onClick: () => {
+                        setDismissedFlash(activeFlash);
+                        router.visit('/providers');
+                    },
+                }
+              : null);
 
     useEffect(() => {
         if (activeFlash && activeFlash !== dismissedFlash) {
@@ -51,12 +119,14 @@ export default function StudioLayout({
         const timer = window.setTimeout(() => {
             if (localToast && onClearLocalToast) {
                 onClearLocalToast();
+            } else if (jobToast) {
+                setJobToast(null);
             } else if (activeFlash) {
                 setDismissedFlash(activeFlash);
             }
         }, duration);
         return () => window.clearTimeout(timer);
-    }, [visibleMessage, effectiveAction, isErrorToast, localToast, activeFlash, onClearLocalToast]);
+    }, [visibleMessage, effectiveAction, isErrorToast, localToast, jobToast, activeFlash, onClearLocalToast]);
 
     const navLink = (href: string, key: StudioLayoutProps['activeNav'], label: string, icon: ReactNode) => {
         const isActive = activeNav === key;
@@ -85,7 +155,12 @@ export default function StudioLayout({
                             href="/"
                             className="inline-flex shrink-0 items-center gap-2 text-[15px] font-bold tracking-tight text-ink sm:text-[16px]"
                         >
-                            <img src="/logo.png" alt="" aria-hidden="true" className="size-7 object-contain sm:size-8" />
+                            <img
+                                src="/logo.png"
+                                alt=""
+                                aria-hidden="true"
+                                className="size-7 object-contain sm:size-8"
+                            />
                             <span>
                                 Creator<span className="font-normal text-muted">OS</span>
                             </span>
@@ -150,7 +225,79 @@ export default function StudioLayout({
                 )}
             </header>
 
-            <main className="mx-auto max-w-[1720px] px-3 py-4 sm:px-5 lg:px-6 lg:py-5">{children}</main>
+            <main className="mx-auto max-w-[1720px] px-3 py-4 sm:px-5 lg:px-6 lg:py-5">
+                {streamedJob && (
+                    <div
+                        role="status"
+                        aria-live="polite"
+                        className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo/30 bg-soft-indigo px-4 py-3 text-indigo"
+                    >
+                        <div className="flex min-w-0 flex-wrap items-center gap-2.5 text-[13px] font-medium">
+                            <Loader2 className="size-4 shrink-0 animate-spin" />
+                            <span>
+                                {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
+                                    ? 'Cancelling'
+                                    : 'Running'}{' '}
+                                <code className="font-mono font-semibold">{streamedJob.job_type}</code>
+                                {streamedJob.provider_name ? ` via ${streamedJob.provider_name}` : ''} ·{' '}
+                                <span className="font-mono">
+                                    {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
+                                        ? 'cancelling'
+                                        : streamedJob.status}
+                                </span>
+                                {streamedJob.attempts > 0 && streamedJob.max_attempts > 1 && (
+                                    <span className="ml-1.5 font-mono text-[11px] opacity-80">
+                                        attempt {streamedJob.attempts}/{streamedJob.max_attempts}
+                                    </span>
+                                )}
+                            </span>
+                            {typeof streamedJob.payload?._progress === 'string' &&
+                                streamedJob.payload._progress.trim() !== '' && (
+                                    <span className="rounded bg-white/70 px-2 py-0.5 text-[12px] font-medium">
+                                        {streamedJob.payload._progress}
+                                    </span>
+                                )}
+                            <span className="rounded bg-white/70 px-2 py-0.5 font-mono text-[11px] tabular-nums">
+                                {formatElapsedDuration(elapsedSec)}
+                            </span>
+                            {streamedJob.status === 'queued' &&
+                                streamedJob.attempts > 0 &&
+                                streamedJob.error_message && (
+                                    <span
+                                        className="max-w-md truncate text-[11px] opacity-85"
+                                        title={streamedJob.error_message}
+                                    >
+                                        Retrying after: {streamedJob.error_message}
+                                    </span>
+                                )}
+                        </div>
+                        {canEdit && (
+                            <button
+                                type="button"
+                                disabled={streamedJob.cancel_requested || cancellingJobId === streamedJob.id}
+                                onClick={() => {
+                                    setCancellingJobId(streamedJob.id);
+                                    router.post(
+                                        `/jobs/${streamedJob.id}/cancel`,
+                                        {},
+                                        {
+                                            preserveScroll: true,
+                                            onFinish: () => setCancellingJobId(null),
+                                        },
+                                    );
+                                }}
+                                className="rounded-lg border border-indigo/30 bg-white px-3 py-1.5 text-[12px] font-semibold text-indigo hover:bg-indigo hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                                {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
+                                    ? 'Cancelling…'
+                                    : 'Cancel job'}
+                            </button>
+                        )}
+                    </div>
+                )}
+
+                {children}
+            </main>
 
             {visibleMessage && (
                 <div
@@ -176,6 +323,8 @@ export default function StudioLayout({
                         onClick={() => {
                             if (localToast && onClearLocalToast) {
                                 onClearLocalToast();
+                            } else if (jobToast) {
+                                setJobToast(null);
                             } else if (activeFlash) {
                                 setDismissedFlash(activeFlash);
                             }

@@ -24,7 +24,6 @@ import StudioLayout from '../../layouts/StudioLayout';
 import { csrfHeaders } from '../../lib/csrf';
 import type {
     Channel,
-    CreatorJob,
     PublicAIProvider,
     PublicPlugin,
     PublicYouTubeBinding,
@@ -43,7 +42,6 @@ interface Props {
     total_topics: number;
     selected_channel_id: string;
     selected_detail: TopicDetail | null;
-    active_jobs: CreatorJob[];
     filters: {
         view: 'active' | 'archived' | 'all';
         stage: string;
@@ -65,7 +63,6 @@ export default function StudioIndex({
     total_topics,
     selected_channel_id,
     selected_detail,
-    active_jobs,
     filters,
 }: Props) {
     const page = usePage<SharedPageProps>();
@@ -89,13 +86,6 @@ export default function StudioIndex({
     const [localToast, setLocalToast] = useState<string | null>(null);
     const [toastAction, setToastAction] = useState<{ label: string; onClick: () => void } | null>(null);
 
-    const flashJobId = typeof page.flash?.active_job_id === 'string' ? page.flash.active_job_id : null;
-    const currentActiveJob = active_jobs[0] ?? null;
-    const watchedJobId = flashJobId ?? currentActiveJob?.id ?? null;
-
-    const [streamedJob, setStreamedJob] = useState<CreatorJob | null>(currentActiveJob);
-    const [elapsedSec, setElapsedSec] = useState(0);
-    const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
     const [ytIngestUrl, setYtIngestUrl] = useState('');
     const [workbenchTab, setWorkbenchTab] = useState<'all' | 'research' | 'script' | 'production'>('all');
     const [showGenerator, setShowGenerator] = useState(false);
@@ -134,66 +124,6 @@ export default function StudioIndex({
         setShowFullResearch(false);
         setWorkbenchTab('all');
     }, [selected_detail?.topic?.id]);
-
-    // Real-time Server-Sent Events stream for active AI jobs
-    useEffect(() => {
-        if (!watchedJobId) {
-            setStreamedJob(null);
-            return;
-        }
-        const es = new EventSource(`/jobs/${watchedJobId}/stream`);
-        setElapsedSec(0);
-        const timer = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
-
-        es.addEventListener('job', (event) => {
-            try {
-                const job: CreatorJob = JSON.parse((event as MessageEvent).data);
-                setStreamedJob(job);
-                if (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled') {
-                    es.close();
-                    window.clearInterval(timer);
-                    if (job.status === 'succeeded') {
-                        setLocalToast('AI job completed.');
-                        setToastAction(null);
-                    } else if (job.status === 'failed') {
-                        const errMsg = job.error_message || 'AI job failed.';
-                        setLocalToast(errMsg);
-                        if (/quota|rate limit|api key|provider|ai keys/i.test(errMsg)) {
-                            setToastAction({
-                                label: 'Open AI Keys',
-                                onClick: () => {
-                                    setLocalToast(null);
-                                    setToastAction(null);
-                                    router.visit('/providers');
-                                },
-                            });
-                        } else {
-                            setToastAction(null);
-                        }
-                    } else {
-                        setLocalToast('AI job cancelled.');
-                        setToastAction(null);
-                    }
-                    setStreamedJob(null);
-                    router.reload({
-                        only: ['topics', 'total_topics', 'selected_detail', 'active_jobs'],
-                    });
-                }
-            } catch {
-                // Ignore malformed keepalive frames
-            }
-        });
-
-        es.onerror = () => {
-            es.close();
-            window.clearInterval(timer);
-        };
-
-        return () => {
-            es.close();
-            window.clearInterval(timer);
-        };
-    }, [watchedJobId]);
 
     function visitFilters(patch: Record<string, string | number | undefined>) {
         const next: Record<string, string> = {
@@ -312,7 +242,10 @@ export default function StudioIndex({
                     </p>
                 </div>
 
-                <ol className="slim-scroll flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0" aria-label="Workflow stages">
+                <ol
+                    className="slim-scroll flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:pb-0"
+                    aria-label="Workflow stages"
+                >
                     {STEP_NAMES.map((name, idx) => {
                         const stepNum = idx + 1;
                         const active = stepNum === activeStep;
@@ -356,77 +289,6 @@ export default function StudioIndex({
                 </ol>
             </section>
 
-            {/* Live AI Progress Banner (SSE) */}
-            {streamedJob && (
-                <div
-                    role="status"
-                    aria-live="polite"
-                    className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo/30 bg-soft-indigo px-4 py-3 text-indigo"
-                >
-                    <div className="flex min-w-0 flex-wrap items-center gap-2.5 text-[13px] font-medium">
-                        <Loader2 className="size-4 shrink-0 animate-spin" />
-                        <span>
-                            {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
-                                ? 'Cancelling'
-                                : 'Running'}{' '}
-                            <code className="font-mono font-semibold">{streamedJob.job_type}</code>
-                            {streamedJob.provider_name ? ` via ${streamedJob.provider_name}` : ''} ·{' '}
-                            <span className="font-mono">
-                                {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
-                                    ? 'cancelling'
-                                    : streamedJob.status}
-                            </span>
-                            {streamedJob.attempts > 0 && streamedJob.max_attempts > 1 && (
-                                <span className="ml-1.5 font-mono text-[11px] opacity-80">
-                                    attempt {streamedJob.attempts}/{streamedJob.max_attempts}
-                                </span>
-                            )}
-                        </span>
-                        {typeof streamedJob.payload?._progress === 'string' &&
-                            streamedJob.payload._progress.trim() !== '' && (
-                                <span className="rounded bg-white/70 px-2 py-0.5 text-[12px] font-medium">
-                                    {streamedJob.payload._progress}
-                                </span>
-                            )}
-                        <span className="rounded bg-white/70 px-2 py-0.5 font-mono text-[11px] tabular-nums">
-                            {elapsedSec}s
-                        </span>
-                        {streamedJob.status === 'queued' &&
-                            streamedJob.attempts > 0 &&
-                            streamedJob.error_message && (
-                                <span
-                                    className="max-w-md truncate text-[11px] opacity-85"
-                                    title={streamedJob.error_message}
-                                >
-                                    Retrying after: {streamedJob.error_message}
-                                </span>
-                            )}
-                    </div>
-                    {canEdit && (
-                        <button
-                            type="button"
-                            disabled={streamedJob.cancel_requested || cancellingJobId === streamedJob.id}
-                            onClick={() => {
-                                setCancellingJobId(streamedJob.id);
-                                router.post(
-                                    `/jobs/${streamedJob.id}/cancel`,
-                                    {},
-                                    {
-                                        preserveScroll: true,
-                                        onFinish: () => setCancellingJobId(null),
-                                    },
-                                );
-                            }}
-                            className="rounded-lg border border-indigo/30 bg-white px-3 py-1.5 text-[12px] font-semibold text-indigo hover:bg-indigo hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                            {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
-                                ? 'Cancelling…'
-                                : 'Cancel job'}
-                        </button>
-                    )}
-                </div>
-            )}
-
             <div className="grid items-start gap-4 lg:grid-cols-[300px_minmax(0,1fr)] xl:grid-cols-[264px_310px_minmax(0,1fr)] xl:gap-5 2xl:grid-cols-[280px_348px_minmax(0,1fr)]">
                 {/* Left Sidebar: Channel + Provider + Topic Generator (grouped cleanly with Topics on lg) */}
                 <div
@@ -434,509 +296,524 @@ export default function StudioIndex({
                         selected_detail ? 'hidden lg:block' : 'block'
                     }`}
                 >
-                <aside className="min-w-0 space-y-4 xl:sticky xl:top-[72px] xl:max-h-[calc(100vh-88px)] xl:overflow-y-auto xl:pr-1 slim-scroll">
-                    <section className="space-y-3 rounded-2xl border border-line bg-surface p-4">
-                        <div>
-                            <div className="mb-1.5 flex items-center justify-between">
-                                <label
-                                    htmlFor="studio-channel"
-                                    className="text-[12px] font-semibold text-ink-secondary"
-                                >
-                                    Channel
-                                </label>
-                                <Link
-                                    href="/channels"
-                                    className="text-[11px] font-semibold text-forest hover:underline"
-                                >
-                                    Manage
-                                </Link>
-                            </div>
-                            <select
-                                id="studio-channel"
-                                title={activeChannel?.name}
-                                value={selected_channel_id}
-                                onChange={(e) => visitFilters({ channel: e.target.value, topic: undefined, page: 1 })}
-                                className="w-full truncate rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px] font-medium text-ink focus:border-forest focus:outline-none"
-                            >
-                                {channels.map((ch) => (
-                                    <option key={ch.id} value={ch.id}>
-                                        {ch.name}
-                                    </option>
-                                ))}
-                            </select>
-                            {activeChannel && (
-                                <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted">
-                                    <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono uppercase text-ink-secondary">
-                                        {activeChannel.language}
-                                    </span>
-                                    <span className="truncate" title={activeChannel.niche}>
-                                        {activeChannel.niche}
-                                    </span>
+                    <aside className="min-w-0 space-y-4 xl:sticky xl:top-[72px] xl:max-h-[calc(100vh-88px)] xl:overflow-y-auto xl:pr-1 slim-scroll">
+                        <section className="space-y-3 rounded-2xl border border-line bg-surface p-4">
+                            <div>
+                                <div className="mb-1.5 flex items-center justify-between">
+                                    <label
+                                        htmlFor="studio-channel"
+                                        className="text-[12px] font-semibold text-ink-secondary"
+                                    >
+                                        Channel
+                                    </label>
+                                    <Link
+                                        href="/channels"
+                                        className="text-[11px] font-semibold text-forest hover:underline"
+                                    >
+                                        Manage
+                                    </Link>
                                 </div>
-                            )}
-                        </div>
-
-                        <div className="border-t border-line pt-3">
-                            <div className="mb-1.5 flex items-center justify-between">
-                                <label
-                                    htmlFor="studio-provider"
-                                    className="text-[12px] font-semibold text-ink-secondary"
+                                <select
+                                    id="studio-channel"
+                                    title={activeChannel?.name}
+                                    value={selected_channel_id}
+                                    onChange={(e) =>
+                                        visitFilters({ channel: e.target.value, topic: undefined, page: 1 })
+                                    }
+                                    className="w-full truncate rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px] font-medium text-ink focus:border-forest focus:outline-none"
                                 >
-                                    AI model selection
-                                </label>
-                                <div className="flex items-center gap-2.5">
-                                    {selectedProvider && (
-                                        <button
-                                            type="button"
-                                            disabled={testingProvider}
-                                            onClick={async () => {
-                                                setTestingProvider(true);
-                                                setProviderPing(null);
-                                                try {
-                                                    const res = await fetch(`/providers/${selectedProvider.id}/test`, {
-                                                        method: 'POST',
-                                                        headers: csrfHeaders(),
-                                                    });
-                                                    const body = await res.json();
-                                                    const r = body.result;
-                                                    if (!res.ok || !r?.ok) {
+                                    {channels.map((ch) => (
+                                        <option key={ch.id} value={ch.id}>
+                                            {ch.name}
+                                        </option>
+                                    ))}
+                                </select>
+                                {activeChannel && (
+                                    <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted">
+                                        <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono uppercase text-ink-secondary">
+                                            {activeChannel.language}
+                                        </span>
+                                        <span className="truncate" title={activeChannel.niche}>
+                                            {activeChannel.niche}
+                                        </span>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="border-t border-line pt-3">
+                                <div className="mb-1.5 flex items-center justify-between">
+                                    <label
+                                        htmlFor="studio-provider"
+                                        className="text-[12px] font-semibold text-ink-secondary"
+                                    >
+                                        AI model selection
+                                    </label>
+                                    <div className="flex items-center gap-2.5">
+                                        {selectedProvider && (
+                                            <button
+                                                type="button"
+                                                disabled={testingProvider}
+                                                onClick={async () => {
+                                                    setTestingProvider(true);
+                                                    setProviderPing(null);
+                                                    try {
+                                                        const res = await fetch(
+                                                            `/providers/${selectedProvider.id}/test`,
+                                                            {
+                                                                method: 'POST',
+                                                                headers: csrfHeaders(),
+                                                            },
+                                                        );
+                                                        const body = await res.json();
+                                                        const r = body.result;
+                                                        if (!res.ok || !r?.ok) {
+                                                            setProviderPing({
+                                                                id: selectedProvider.id,
+                                                                ok: false,
+                                                                text: body.message || body.detail || 'Test failed',
+                                                            });
+                                                        } else {
+                                                            setProviderPing({
+                                                                id: selectedProvider.id,
+                                                                ok: true,
+                                                                text: `Connected (${r.latency_ms ?? 0}ms)`,
+                                                            });
+                                                        }
+                                                    } catch (err) {
                                                         setProviderPing({
                                                             id: selectedProvider.id,
                                                             ok: false,
-                                                            text: body.message || body.detail || 'Test failed',
+                                                            text: err instanceof Error ? err.message : 'Network error',
                                                         });
-                                                    } else {
-                                                        setProviderPing({
-                                                            id: selectedProvider.id,
-                                                            ok: true,
-                                                            text: `Connected (${r.latency_ms ?? 0}ms)`,
-                                                        });
+                                                    } finally {
+                                                        setTestingProvider(false);
                                                     }
-                                                } catch (err) {
-                                                    setProviderPing({
-                                                        id: selectedProvider.id,
-                                                        ok: false,
-                                                        text: err instanceof Error ? err.message : 'Network error',
-                                                    });
-                                                } finally {
-                                                    setTestingProvider(false);
-                                                }
-                                            }}
-                                            className="text-[11px] font-semibold text-ink-secondary hover:text-forest disabled:opacity-50"
-                                        >
-                                            {testingProvider ? 'Testing…' : 'Test'}
-                                        </button>
-                                    )}
-                                    <Link
-                                        href="/providers"
-                                        className="text-[11px] font-semibold text-forest hover:underline"
-                                    >
-                                        Keys
-                                    </Link>
-                                </div>
-                            </div>
-                            <select
-                                id="studio-provider"
-                                value={selectedProviderId}
-                                onChange={(e) => {
-                                    setSelectedProviderId(e.target.value);
-                                    setProviderPing(null);
-                                }}
-                                className="w-full truncate rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px] text-ink focus:border-forest focus:outline-none"
-                            >
-                                <option value="">
-                                    {hasAnyProvider
-                                        ? 'Auto-select for each task (recommended)'
-                                        : 'No AI provider configured'}
-                                </option>
-                                {providers
-                                    .filter((p) => p.is_active)
-                                    .map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                            {p.display_name} · {p.model_name}
-                                            {!p.supports_web_search ? ' (no web search)' : ''}
-                                        </option>
-                                    ))}
-                            </select>
-                            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                                Auto chooses a model that fits the task. Research needs web search; temporary provider
-                                failures can move the job to another eligible model.
-                            </p>
-                            {selectedProvider && (
-                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                                    <span
-                                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
-                                            selectedProvider.is_active
-                                                ? 'bg-soft-forest text-forest-dark'
-                                                : 'bg-soft-amber text-amber'
-                                        }`}
-                                    >
-                                        <span
-                                            className={`size-1.5 rounded-full ${
-                                                selectedProvider.is_active ? 'bg-forest' : 'bg-amber'
-                                            }`}
-                                        />
-                                        {selectedProvider.is_active ? 'Active' : 'Disabled'}
-                                    </span>
-                                    {selectedProvider.is_default && (
-                                        <span className="rounded-full bg-soft-rose px-2 py-0.5 font-medium text-rose">
-                                            Default
-                                        </span>
-                                    )}
-                                    <span className="font-mono text-muted">{selectedProvider.key_hint}</span>
-                                    <span className="text-muted">
-                                        {selectedProvider.supports_web_search
-                                            ? 'Supports web research'
-                                            : 'Research will select another capable model in this provider if available'}
-                                    </span>
-                                </div>
-                            )}
-                            {providerPing && providerPing.id === selectedProvider?.id && (
-                                <p
-                                    className={`mt-1.5 text-[11px] font-medium ${
-                                        providerPing.ok ? 'text-forest-dark' : 'text-crimson'
-                                    }`}
-                                >
-                                    {providerPing.text}
-                                </p>
-                            )}
-                            {!hasAnyProvider && (
-                                <p className="mt-1.5 text-[12px] text-amber">
-                                    Add an API key or Ollama endpoint in{' '}
-                                    <Link href="/providers" className="underline">
-                                        AI Keys
-                                    </Link>{' '}
-                                    first.
-                                </p>
-                            )}
-                        </div>
-                    </section>
-
-                    {canEdit && (
-                        <section className="rounded-2xl border border-line bg-surface p-4">
-                            <button
-                                type="button"
-                                onClick={() => setShowGenerator((prev) => !prev)}
-                                className="flex w-full items-center justify-between text-left xl:cursor-default"
-                                aria-expanded={showGenerator}
-                            >
-                                <h2 className="text-[14px] font-bold text-ink">Generate topic ideas</h2>
-                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-forest xl:hidden">
-                                    {showGenerator ? (
-                                        <>
-                                            Hide <ChevronUp className="size-3.5" />
-                                        </>
-                                    ) : (
-                                        <>
-                                            Open <ChevronDown className="size-3.5" />
-                                        </>
-                                    )}
-                                </span>
-                            </button>
-                            <form
-                                onSubmit={handleGenerate}
-                                className={`mt-3 space-y-3 ${showGenerator ? 'block' : 'hidden xl:block'}`}
-                            >
-                                <TrendingIdeasPicker
-                                    currentNiche={genForm.data.niche}
-                                    onApply={({ niche, audience }) =>
-                                        genForm.setData((prev) => ({
-                                            ...prev,
-                                            niche,
-                                            audience,
-                                        }))
-                                    }
-                                />
-
-                                <div>
-                                    <div className="mb-1 flex items-center justify-between">
-                                        <label
-                                            htmlFor="gen-niche"
-                                            className="text-[12px] font-semibold text-ink-secondary"
-                                        >
-                                            Niche / theme
-                                        </label>
-                                        {activeChannel && genForm.data.niche !== activeChannel.niche && (
-                                            <button
-                                                type="button"
-                                                onClick={() => genForm.setData('niche', activeChannel.niche)}
-                                                className="text-[11px] font-semibold text-forest hover:underline"
+                                                }}
+                                                className="text-[11px] font-semibold text-ink-secondary hover:text-forest disabled:opacity-50"
                                             >
-                                                Reset
+                                                {testingProvider ? 'Testing…' : 'Test'}
                                             </button>
                                         )}
-                                    </div>
-                                    <textarea
-                                        id="gen-niche"
-                                        rows={2}
-                                        required
-                                        value={genForm.data.niche}
-                                        onChange={(e) => genForm.setData('niche', e.target.value)}
-                                        className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
-                                    />
-                                    {genForm.errors.niche && (
-                                        <p role="alert" className="mt-1 text-[12px] text-crimson">
-                                            {genForm.errors.niche}
-                                        </p>
-                                    )}
-                                </div>
-
-                                <div>
-                                    <label
-                                        htmlFor="gen-audience"
-                                        className="mb-1 block text-[12px] font-semibold text-ink-secondary"
-                                    >
-                                        Audience
-                                    </label>
-                                    <input
-                                        id="gen-audience"
-                                        value={genForm.data.audience}
-                                        onChange={(e) => genForm.setData('audience', e.target.value)}
-                                        className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
-                                    />
-                                    {genForm.errors.audience && (
-                                        <p role="alert" className="mt-1 text-[12px] text-crimson">
-                                            {genForm.errors.audience}
-                                        </p>
-                                    )}
-                                </div>
-
-                                <div>
-                                    <span className="mb-1.5 block text-[12px] font-semibold text-ink-secondary">
-                                        Ideas count
-                                    </span>
-                                    <div
-                                        role="group"
-                                        aria-label="Ideas count"
-                                        className="grid grid-cols-5 gap-1 rounded-lg bg-surface-muted p-1"
-                                    >
-                                        {[1, 3, 5, 8, 10].map((n) => {
-                                            const active = genForm.data.count === n;
-                                            return (
-                                                <button
-                                                    key={n}
-                                                    type="button"
-                                                    onClick={() => genForm.setData('count', n)}
-                                                    className={`rounded-md py-1.5 font-mono text-[12px] font-semibold transition-colors ${
-                                                        active
-                                                            ? 'bg-surface text-forest-dark shadow-2xs ring-1 ring-forest/25'
-                                                            : 'text-ink-secondary hover:text-ink'
-                                                    }`}
-                                                >
-                                                    {n}
-                                                </button>
-                                            );
-                                        })}
+                                        <Link
+                                            href="/providers"
+                                            className="text-[11px] font-semibold text-forest hover:underline"
+                                        >
+                                            Keys
+                                        </Link>
                                     </div>
                                 </div>
-
-                                <button
-                                    type="submit"
-                                    disabled={genForm.processing || !hasAnyProvider || !selected_channel_id}
-                                    className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-forest px-4 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark disabled:opacity-50"
-                                >
-                                    {genForm.processing ? (
-                                        <Loader2 className="size-4 animate-spin" />
-                                    ) : (
-                                        <Sparkles className="size-4" />
-                                    )}
-                                    <span>{genForm.processing ? 'Queueing…' : 'Generate ideas'}</span>
-                                </button>
-                            </form>
-                        </section>
-                    )}
-                </aside>
-
-                {/* Middle Column: Topic Board */}
-                <section className="flex min-w-0 flex-col rounded-2xl border border-line bg-surface p-4 xl:sticky xl:top-[72px] xl:max-h-[calc(100vh-88px)]">
-                    <div className="mb-3 flex items-center justify-between gap-2">
-                        <h2 className="text-[14px] font-bold text-ink">
-                            Topics{' '}
-                            <span className="font-mono text-[12px] font-normal text-muted">({total_topics})</span>
-                        </h2>
-                        <div className="flex items-center gap-1.5">
-                            {canEdit && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setBatchMode((prev) => !prev);
-                                        setSelectedBatch(new Set());
+                                <select
+                                    id="studio-provider"
+                                    value={selectedProviderId}
+                                    onChange={(e) => {
+                                        setSelectedProviderId(e.target.value);
+                                        setProviderPing(null);
                                     }}
-                                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
-                                        batchMode ? 'border-ink bg-ink text-white' : 'border-line text-ink-secondary'
-                                    }`}
+                                    className="w-full truncate rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px] text-ink focus:border-forest focus:outline-none"
                                 >
-                                    {batchMode ? 'Done' : 'Bulk'}
-                                </button>
-                            )}
-                        </div>
-                    </div>
-
-                    {/* Segmented View Switcher */}
-                    <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg bg-surface-muted p-1">
-                        {(['active', 'archived', 'all'] as const).map((v) => (
-                            <button
-                                key={v}
-                                type="button"
-                                onClick={() =>
-                                    visitFilters({ view: v, stage: v === 'archived' ? 'all' : filters.stage, page: 1 })
-                                }
-                                className={`rounded-md py-1 text-[12px] font-semibold capitalize transition ${
-                                    filters.view === v ? 'bg-surface text-ink shadow-xs' : 'text-muted hover:text-ink'
-                                }`}
-                            >
-                                {v}
-                            </button>
-                        ))}
-                    </div>
-
-                    <div className="mb-3 space-y-2">
-                        <div className="relative flex items-center">
-                            <Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted" />
-                            <input
-                                type="search"
-                                aria-label="Search topics"
-                                value={searchText}
-                                onChange={(e) => handleSearchChange(e.target.value)}
-                                placeholder="Search title or angle…"
-                                className="w-full rounded-lg border border-line-strong py-1.5 pr-3 pl-8 text-[13px]"
-                            />
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2">
-                            <select
-                                aria-label="Filter by stage"
-                                disabled={filters.view === 'archived'}
-                                value={filters.stage}
-                                onChange={(e) => visitFilters({ stage: e.target.value, page: 1 })}
-                                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px] disabled:opacity-50"
-                            >
-                                <option value="all">All stages</option>
-                                <option value="idea">Idea</option>
-                                <option value="researching">Researching</option>
-                                <option value="researched">Researched</option>
-                                <option value="scripted">Scripted</option>
-                            </select>
-
-                            <select
-                                aria-label="Sort topics"
-                                value={filters.sort}
-                                onChange={(e) => visitFilters({ sort: e.target.value, page: 1 })}
-                                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
-                            >
-                                <option value="newest">Newest</option>
-                                <option value="score_desc">Highest score</option>
-                            </select>
-                        </div>
-                    </div>
-
-                    {batchMode && (
-                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle px-3 py-2 text-[12px]">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    if (selectedBatch.size === topics.length) {
-                                        setSelectedBatch(new Set());
-                                    } else {
-                                        setSelectedBatch(new Set(topics.map((t) => t.id)));
-                                    }
-                                }}
-                                className="font-semibold text-forest hover:underline"
-                            >
-                                {selectedBatch.size === topics.length ? 'Clear all' : 'Select all'}
-                            </button>
-                            <div className="flex items-center gap-1.5">
-                                <button
-                                    type="button"
-                                    disabled={selectedBatch.size === 0}
-                                    onClick={() => handleBatch('archive')}
-                                    className="rounded border border-line bg-surface px-2 py-1 font-medium disabled:opacity-50"
-                                >
-                                    Archive ({selectedBatch.size})
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={selectedBatch.size === 0}
-                                    onClick={() => handleBatch('restore')}
-                                    className="rounded border border-line bg-surface px-2 py-1 font-medium disabled:opacity-50"
-                                >
-                                    Restore
-                                </button>
+                                    <option value="">
+                                        {hasAnyProvider
+                                            ? 'Auto-select for each task (recommended)'
+                                            : 'No AI provider configured'}
+                                    </option>
+                                    {providers
+                                        .filter((p) => p.is_active)
+                                        .map((p) => (
+                                            <option key={p.id} value={p.id}>
+                                                {p.display_name} · {p.model_name}
+                                                {!p.supports_web_search ? ' (no web search)' : ''}
+                                            </option>
+                                        ))}
+                                </select>
+                                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                                    Auto chooses a model that fits the task. Research needs web search; temporary
+                                    provider failures can move the job to another eligible model.
+                                </p>
+                                {selectedProvider && (
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                        <span
+                                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
+                                                selectedProvider.is_active
+                                                    ? 'bg-soft-forest text-forest-dark'
+                                                    : 'bg-soft-amber text-amber'
+                                            }`}
+                                        >
+                                            <span
+                                                className={`size-1.5 rounded-full ${
+                                                    selectedProvider.is_active ? 'bg-forest' : 'bg-amber'
+                                                }`}
+                                            />
+                                            {selectedProvider.is_active ? 'Active' : 'Disabled'}
+                                        </span>
+                                        {selectedProvider.is_default && (
+                                            <span className="rounded-full bg-soft-rose px-2 py-0.5 font-medium text-rose">
+                                                Default
+                                            </span>
+                                        )}
+                                        <span className="font-mono text-muted">{selectedProvider.key_hint}</span>
+                                        <span className="text-muted">
+                                            {selectedProvider.supports_web_search
+                                                ? 'Supports web research'
+                                                : 'Research will select another capable model in this provider if available'}
+                                        </span>
+                                    </div>
+                                )}
+                                {providerPing && providerPing.id === selectedProvider?.id && (
+                                    <p
+                                        className={`mt-1.5 text-[11px] font-medium ${
+                                            providerPing.ok ? 'text-forest-dark' : 'text-crimson'
+                                        }`}
+                                    >
+                                        {providerPing.text}
+                                    </p>
+                                )}
+                                {!hasAnyProvider && (
+                                    <p className="mt-1.5 text-[12px] text-amber">
+                                        Add an API key or Ollama endpoint in{' '}
+                                        <Link href="/providers" className="underline">
+                                            AI Keys
+                                        </Link>{' '}
+                                        first.
+                                    </p>
+                                )}
                             </div>
-                        </div>
-                    )}
+                        </section>
 
-                    <div className="slim-scroll max-h-[60vh] space-y-2 overflow-y-auto pt-0.5 pr-1 pb-1 xl:min-h-0 xl:flex-1 xl:max-h-none">
-                        {topics.length === 0 ? (
-                            <div className="rounded-xl border border-dashed border-line-strong p-6 text-center text-[13px] text-muted">
-                                No topics match these filters.
-                                {(filters.q || filters.stage !== 'all' || filters.view !== 'active') && (
+                        {canEdit && (
+                            <section className="rounded-2xl border border-line bg-surface p-4">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowGenerator((prev) => !prev)}
+                                    className="flex w-full items-center justify-between text-left xl:cursor-default"
+                                    aria-expanded={showGenerator}
+                                >
+                                    <h2 className="text-[14px] font-bold text-ink">Generate topic ideas</h2>
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-forest xl:hidden">
+                                        {showGenerator ? (
+                                            <>
+                                                Hide <ChevronUp className="size-3.5" />
+                                            </>
+                                        ) : (
+                                            <>
+                                                Open <ChevronDown className="size-3.5" />
+                                            </>
+                                        )}
+                                    </span>
+                                </button>
+                                <form
+                                    onSubmit={handleGenerate}
+                                    className={`mt-3 space-y-3 ${showGenerator ? 'block' : 'hidden xl:block'}`}
+                                >
+                                    <TrendingIdeasPicker
+                                        currentNiche={genForm.data.niche}
+                                        onApply={({ niche, audience }) =>
+                                            genForm.setData((prev) => ({
+                                                ...prev,
+                                                niche,
+                                                audience,
+                                            }))
+                                        }
+                                    />
+
+                                    <div>
+                                        <div className="mb-1 flex items-center justify-between">
+                                            <label
+                                                htmlFor="gen-niche"
+                                                className="text-[12px] font-semibold text-ink-secondary"
+                                            >
+                                                Niche / theme
+                                            </label>
+                                            {activeChannel && genForm.data.niche !== activeChannel.niche && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => genForm.setData('niche', activeChannel.niche)}
+                                                    className="text-[11px] font-semibold text-forest hover:underline"
+                                                >
+                                                    Reset
+                                                </button>
+                                            )}
+                                        </div>
+                                        <textarea
+                                            id="gen-niche"
+                                            rows={2}
+                                            required
+                                            value={genForm.data.niche}
+                                            onChange={(e) => genForm.setData('niche', e.target.value)}
+                                            className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
+                                        />
+                                        {genForm.errors.niche && (
+                                            <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                                {genForm.errors.niche}
+                                            </p>
+                                        )}
+                                    </div>
+
+                                    <div>
+                                        <label
+                                            htmlFor="gen-audience"
+                                            className="mb-1 block text-[12px] font-semibold text-ink-secondary"
+                                        >
+                                            Audience
+                                        </label>
+                                        <input
+                                            id="gen-audience"
+                                            value={genForm.data.audience}
+                                            onChange={(e) => genForm.setData('audience', e.target.value)}
+                                            className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
+                                        />
+                                        {genForm.errors.audience && (
+                                            <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                                {genForm.errors.audience}
+                                            </p>
+                                        )}
+                                    </div>
+
+                                    <div>
+                                        <span className="mb-1.5 block text-[12px] font-semibold text-ink-secondary">
+                                            Ideas count
+                                        </span>
+                                        <div
+                                            role="group"
+                                            aria-label="Ideas count"
+                                            className="grid grid-cols-5 gap-1 rounded-lg bg-surface-muted p-1"
+                                        >
+                                            {[1, 3, 5, 8, 10].map((n) => {
+                                                const active = genForm.data.count === n;
+                                                return (
+                                                    <button
+                                                        key={n}
+                                                        type="button"
+                                                        onClick={() => genForm.setData('count', n)}
+                                                        className={`rounded-md py-1.5 font-mono text-[12px] font-semibold transition-colors ${
+                                                            active
+                                                                ? 'bg-surface text-forest-dark shadow-2xs ring-1 ring-forest/25'
+                                                                : 'text-ink-secondary hover:text-ink'
+                                                        }`}
+                                                    >
+                                                        {n}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+
+                                    <button
+                                        type="submit"
+                                        disabled={genForm.processing || !hasAnyProvider || !selected_channel_id}
+                                        className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-forest px-4 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark disabled:opacity-50"
+                                    >
+                                        {genForm.processing ? (
+                                            <Loader2 className="size-4 animate-spin" />
+                                        ) : (
+                                            <Sparkles className="size-4" />
+                                        )}
+                                        <span>{genForm.processing ? 'Queueing…' : 'Generate ideas'}</span>
+                                    </button>
+                                </form>
+                            </section>
+                        )}
+                    </aside>
+
+                    {/* Middle Column: Topic Board */}
+                    <section className="flex min-w-0 flex-col rounded-2xl border border-line bg-surface p-4 xl:sticky xl:top-[72px] xl:max-h-[calc(100vh-88px)]">
+                        <div className="mb-3 flex items-center justify-between gap-2">
+                            <h2 className="text-[14px] font-bold text-ink">
+                                Topics{' '}
+                                <span className="font-mono text-[12px] font-normal text-muted">({total_topics})</span>
+                            </h2>
+                            <div className="flex items-center gap-1.5">
+                                {canEdit && (
                                     <button
                                         type="button"
                                         onClick={() => {
-                                            setSearchText('');
-                                            visitFilters({ view: 'active', stage: 'all', q: '', page: 1 });
+                                            setBatchMode((prev) => !prev);
+                                            setSelectedBatch(new Set());
                                         }}
-                                        className="mt-2 block w-full font-semibold text-forest hover:underline"
+                                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                                            batchMode
+                                                ? 'border-ink bg-ink text-white'
+                                                : 'border-line text-ink-secondary'
+                                        }`}
                                     >
-                                        Clear filters
+                                        {batchMode ? 'Done' : 'Bulk'}
                                     </button>
                                 )}
                             </div>
-                        ) : (
-                            topics.map((topic) => {
-                                const selected = selected_detail?.topic.id === topic.id;
-                                const checked = selectedBatch.has(topic.id);
-                                return (
-                                    <div
-                                        key={topic.id}
-                                        className={`flex items-start gap-2 rounded-xl border p-3 transition ${
-                                            selected
-                                                ? 'border-forest bg-soft-forest/50'
-                                                : 'border-line bg-surface hover:border-line-strong'
-                                        }`}
+                        </div>
+
+                        {/* Segmented View Switcher */}
+                        <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg bg-surface-muted p-1">
+                            {(['active', 'archived', 'all'] as const).map((v) => (
+                                <button
+                                    key={v}
+                                    type="button"
+                                    onClick={() =>
+                                        visitFilters({
+                                            view: v,
+                                            stage: v === 'archived' ? 'all' : filters.stage,
+                                            page: 1,
+                                        })
+                                    }
+                                    className={`rounded-md py-1 text-[12px] font-semibold capitalize transition ${
+                                        filters.view === v
+                                            ? 'bg-surface text-ink shadow-xs'
+                                            : 'text-muted hover:text-ink'
+                                    }`}
+                                >
+                                    {v}
+                                </button>
+                            ))}
+                        </div>
+
+                        <div className="mb-3 space-y-2">
+                            <div className="relative flex items-center">
+                                <Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted" />
+                                <input
+                                    type="search"
+                                    aria-label="Search topics"
+                                    value={searchText}
+                                    onChange={(e) => handleSearchChange(e.target.value)}
+                                    placeholder="Search title or angle…"
+                                    className="w-full rounded-lg border border-line-strong py-1.5 pr-3 pl-8 text-[13px]"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                                <select
+                                    aria-label="Filter by stage"
+                                    disabled={filters.view === 'archived'}
+                                    value={filters.stage}
+                                    onChange={(e) => visitFilters({ stage: e.target.value, page: 1 })}
+                                    className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px] disabled:opacity-50"
+                                >
+                                    <option value="all">All stages</option>
+                                    <option value="idea">Idea</option>
+                                    <option value="researching">Researching</option>
+                                    <option value="researched">Researched</option>
+                                    <option value="scripted">Scripted</option>
+                                </select>
+
+                                <select
+                                    aria-label="Sort topics"
+                                    value={filters.sort}
+                                    onChange={(e) => visitFilters({ sort: e.target.value, page: 1 })}
+                                    className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                >
+                                    <option value="newest">Newest</option>
+                                    <option value="score_desc">Highest score</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        {batchMode && (
+                            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle px-3 py-2 text-[12px]">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (selectedBatch.size === topics.length) {
+                                            setSelectedBatch(new Set());
+                                        } else {
+                                            setSelectedBatch(new Set(topics.map((t) => t.id)));
+                                        }
+                                    }}
+                                    className="font-semibold text-forest hover:underline"
+                                >
+                                    {selectedBatch.size === topics.length ? 'Clear all' : 'Select all'}
+                                </button>
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={selectedBatch.size === 0}
+                                        onClick={() => handleBatch('archive')}
+                                        className="rounded border border-line bg-surface px-2 py-1 font-medium disabled:opacity-50"
                                     >
-                                        {batchMode && (
-                                            <label className="flex min-h-11 min-w-11 cursor-pointer items-center justify-center">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={checked}
-                                                    onChange={() => {
-                                                        setSelectedBatch((prev) => {
-                                                            const next = new Set(prev);
-                                                            if (next.has(topic.id)) next.delete(topic.id);
-                                                            else next.add(topic.id);
-                                                            return next;
-                                                        });
-                                                    }}
-                                                    className="size-4 rounded accent-forest"
-                                                />
-                                            </label>
-                                        )}
+                                        Archive ({selectedBatch.size})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={selectedBatch.size === 0}
+                                        onClick={() => handleBatch('restore')}
+                                        className="rounded border border-line bg-surface px-2 py-1 font-medium disabled:opacity-50"
+                                    >
+                                        Restore
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+
+                        <div className="slim-scroll max-h-[60vh] space-y-2 overflow-y-auto pt-0.5 pr-1 pb-1 xl:min-h-0 xl:flex-1 xl:max-h-none">
+                            {topics.length === 0 ? (
+                                <div className="rounded-xl border border-dashed border-line-strong p-6 text-center text-[13px] text-muted">
+                                    No topics match these filters.
+                                    {(filters.q || filters.stage !== 'all' || filters.view !== 'active') && (
                                         <button
                                             type="button"
-                                            onClick={() => visitFilters({ topic: topic.id })}
-                                            className="min-w-0 flex-1 text-left"
+                                            onClick={() => {
+                                                setSearchText('');
+                                                visitFilters({ view: 'active', stage: 'all', q: '', page: 1 });
+                                            }}
+                                            className="mt-2 block w-full font-semibold text-forest hover:underline"
                                         >
-                                            <div className="flex items-center justify-between gap-2">
-                                                <StatusChip status={topic.status} />
-                                                {topic.priority_score && (
-                                                    <span className="font-mono text-[11px] font-medium tabular-nums text-muted">
-                                                        {topic.priority_score}/10
-                                                    </span>
-                                                )}
-                                            </div>
-                                            <h3 className="mt-1.5 line-clamp-2 text-[13px] font-bold text-ink">
-                                                {topic.title}
-                                            </h3>
-                                            <p className="mt-0.5 line-clamp-2 text-[12px] text-muted">{topic.angle}</p>
+                                            Clear filters
                                         </button>
-                                    </div>
-                                );
-                            })
-                        )}
-                    </div>
-                </section>
+                                    )}
+                                </div>
+                            ) : (
+                                topics.map((topic) => {
+                                    const selected = selected_detail?.topic.id === topic.id;
+                                    const checked = selectedBatch.has(topic.id);
+                                    return (
+                                        <div
+                                            key={topic.id}
+                                            className={`flex items-start gap-2 rounded-xl border p-3 transition ${
+                                                selected
+                                                    ? 'border-forest bg-soft-forest/50'
+                                                    : 'border-line bg-surface hover:border-line-strong'
+                                            }`}
+                                        >
+                                            {batchMode && (
+                                                <label className="flex min-h-11 min-w-11 cursor-pointer items-center justify-center">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={checked}
+                                                        onChange={() => {
+                                                            setSelectedBatch((prev) => {
+                                                                const next = new Set(prev);
+                                                                if (next.has(topic.id)) next.delete(topic.id);
+                                                                else next.add(topic.id);
+                                                                return next;
+                                                            });
+                                                        }}
+                                                        className="size-4 rounded accent-forest"
+                                                    />
+                                                </label>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => visitFilters({ topic: topic.id })}
+                                                className="min-w-0 flex-1 text-left"
+                                            >
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <StatusChip status={topic.status} />
+                                                    {topic.priority_score && (
+                                                        <span className="font-mono text-[11px] font-medium tabular-nums text-muted">
+                                                            {topic.priority_score}/10
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <h3 className="mt-1.5 line-clamp-2 text-[13px] font-bold text-ink">
+                                                    {topic.title}
+                                                </h3>
+                                                <p className="mt-0.5 line-clamp-2 text-[12px] text-muted">
+                                                    {topic.angle}
+                                                </p>
+                                            </button>
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+                    </section>
                 </div>
 
                 {/* Right Column: Detail Workbench */}
@@ -1152,193 +1029,200 @@ export default function StudioIndex({
                             {/* Research Brief */}
                             {selected_detail.research_brief &&
                                 (workbenchTab === 'all' || workbenchTab === 'research') && (
-                                <section className="space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <h3 className="text-[15px] font-bold text-ink">
-                                                Research &amp; Fact Check
-                                            </h3>
-                                            <StatusChip status={selected_detail.research_brief.fact_check_status} />
-                                            {selected_detail.research_brief.model_name && (
-                                                <span className="font-mono text-[11px] text-muted">
-                                                    {selected_detail.research_brief.model_name}
-                                                </span>
+                                    <section className="space-y-4 rounded-2xl border border-line bg-surface p-4 sm:p-5">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <h3 className="text-[15px] font-bold text-ink">
+                                                    Research &amp; Fact Check
+                                                </h3>
+                                                <StatusChip status={selected_detail.research_brief.fact_check_status} />
+                                                {selected_detail.research_brief.model_name && (
+                                                    <span className="font-mono text-[11px] text-muted">
+                                                        {selected_detail.research_brief.model_name}
+                                                    </span>
+                                                )}
+                                            </div>
+
+                                            {canReview && (
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            router.patch(
+                                                                `/research-briefs/${selected_detail.research_brief!.id}/verify`,
+                                                                { fact_check_status: 'verified' },
+                                                                { preserveScroll: true },
+                                                            )
+                                                        }
+                                                        className="inline-flex items-center gap-1 rounded-lg border border-forest/30 bg-soft-forest px-2.5 py-1 text-[11px] font-semibold text-forest-dark"
+                                                    >
+                                                        <CheckCircle2 className="size-3" />
+                                                        Mark verified
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            router.patch(
+                                                                `/research-briefs/${selected_detail.research_brief!.id}/verify`,
+                                                                { fact_check_status: 'flagged' },
+                                                                { preserveScroll: true },
+                                                            )
+                                                        }
+                                                        className="inline-flex items-center gap-1 rounded-lg border border-crimson/30 bg-soft-crimson px-2.5 py-1 text-[11px] font-semibold text-crimson"
+                                                    >
+                                                        <Flag className="size-3" />
+                                                        Flag
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            router.patch(
+                                                                `/research-briefs/${selected_detail.research_brief!.id}/verify`,
+                                                                { fact_check_status: 'needs_human_verification' },
+                                                                { preserveScroll: true },
+                                                            )
+                                                        }
+                                                        className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[11px] font-medium text-muted hover:text-ink"
+                                                    >
+                                                        <XCircle className="size-3" />
+                                                        Reset
+                                                    </button>
+                                                </div>
                                             )}
                                         </div>
 
-                                        {canReview && (
-                                            <div className="flex flex-wrap gap-1.5">
+                                        <div className="rounded-xl border border-line bg-surface-subtle p-3.5 sm:p-4">
+                                            <p
+                                                className={`text-[14px] leading-relaxed text-ink-secondary ${
+                                                    !showFullResearch &&
+                                                    workbenchTab === 'all' &&
+                                                    selected_detail.scripts.length > 0
+                                                        ? 'line-clamp-4'
+                                                        : ''
+                                                }`}
+                                            >
+                                                {selected_detail.research_brief.summary}
+                                            </p>
+                                            {workbenchTab === 'all' && selected_detail.scripts.length > 0 && (
                                                 <button
                                                     type="button"
-                                                    onClick={() =>
-                                                        router.patch(
-                                                            `/research-briefs/${selected_detail.research_brief!.id}/verify`,
-                                                            { fact_check_status: 'verified' },
-                                                            { preserveScroll: true },
-                                                        )
-                                                    }
-                                                    className="inline-flex items-center gap-1 rounded-lg border border-forest/30 bg-soft-forest px-2.5 py-1 text-[11px] font-semibold text-forest-dark"
+                                                    onClick={() => setShowFullResearch((prev) => !prev)}
+                                                    className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-forest hover:underline"
                                                 >
-                                                    <CheckCircle2 className="size-3" />
-                                                    Mark verified
+                                                    {showFullResearch ? (
+                                                        <>
+                                                            Show less <ChevronUp className="size-3.5" />
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            Read full brief <ChevronDown className="size-3.5" />
+                                                        </>
+                                                    )}
                                                 </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                        router.patch(
-                                                            `/research-briefs/${selected_detail.research_brief!.id}/verify`,
-                                                            { fact_check_status: 'flagged' },
-                                                            { preserveScroll: true },
-                                                        )
-                                                    }
-                                                    className="inline-flex items-center gap-1 rounded-lg border border-crimson/30 bg-soft-crimson px-2.5 py-1 text-[11px] font-semibold text-crimson"
-                                                >
-                                                    <Flag className="size-3" />
-                                                    Flag
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                        router.patch(
-                                                            `/research-briefs/${selected_detail.research_brief!.id}/verify`,
-                                                            { fact_check_status: 'needs_human_verification' },
-                                                            { preserveScroll: true },
-                                                        )
-                                                    }
-                                                    className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[11px] font-medium text-muted hover:text-ink"
-                                                >
-                                                    <XCircle className="size-3" />
-                                                    Reset
-                                                </button>
+                                            )}
+                                        </div>
+
+                                        {selected_detail.research_brief.key_facts?.length > 0 && (
+                                            <div>
+                                                <h4 className="mb-2 text-[12px] font-bold uppercase tracking-wider text-muted">
+                                                    Key claims (verify primary sources before publishing)
+                                                </h4>
+                                                <ul className="space-y-2">
+                                                    {selected_detail.research_brief.key_facts.map((fact, idx) => (
+                                                        <li
+                                                            key={idx}
+                                                            className="rounded-xl border border-line bg-surface-subtle p-3 text-[13px]"
+                                                        >
+                                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                <span className="font-medium text-ink">
+                                                                    {fact.claim}
+                                                                </span>
+                                                                <span className="rounded bg-surface-muted px-2 py-0.5 font-mono text-[10px] uppercase text-ink-secondary">
+                                                                    {fact.confidence} confidence
+                                                                </span>
+                                                            </div>
+                                                            {fact.suggested_primary_source && (
+                                                                <p className="mt-1 text-[12px] text-muted">
+                                                                    Suggested primary source:{' '}
+                                                                    {fact.suggested_primary_source}
+                                                                </p>
+                                                            )}
+                                                        </li>
+                                                    ))}
+                                                </ul>
                                             </div>
                                         )}
-                                    </div>
 
-                                    <div className="rounded-xl border border-line bg-surface-subtle p-3.5 sm:p-4">
-                                        <p
-                                            className={`text-[14px] leading-relaxed text-ink-secondary ${
-                                                !showFullResearch &&
-                                                workbenchTab === 'all' &&
-                                                selected_detail.scripts.length > 0
-                                                    ? 'line-clamp-4'
-                                                    : ''
-                                            }`}
-                                        >
-                                            {selected_detail.research_brief.summary}
-                                        </p>
-                                        {workbenchTab === 'all' && selected_detail.scripts.length > 0 && (
-                                            <button
-                                                type="button"
-                                                onClick={() => setShowFullResearch((prev) => !prev)}
-                                                className="mt-2 inline-flex items-center gap-1 text-[12px] font-semibold text-forest hover:underline"
-                                            >
-                                                {showFullResearch ? (
-                                                    <>
-                                                        Show less <ChevronUp className="size-3.5" />
-                                                    </>
+                                        <div className="grid gap-4 sm:grid-cols-2">
+                                            <div>
+                                                <h4 className="mb-1.5 text-[12px] font-bold uppercase tracking-wider text-muted">
+                                                    Cited web pages (
+                                                    {selected_detail.research_brief.citations?.length ?? 0})
+                                                </h4>
+                                                {selected_detail.research_brief.citations?.length > 0 ? (
+                                                    <ul className="space-y-1.5 text-[12px]">
+                                                        {selected_detail.research_brief.citations.map((c, idx) => (
+                                                            <li key={idx}>
+                                                                <a
+                                                                    href={c.url}
+                                                                    target="_blank"
+                                                                    rel="noreferrer"
+                                                                    className="inline-flex items-center gap-1 text-forest hover:underline"
+                                                                >
+                                                                    <ExternalLink className="size-3 shrink-0" />
+                                                                    <span className="truncate">{c.title || c.url}</span>
+                                                                </a>
+                                                            </li>
+                                                        ))}
+                                                    </ul>
                                                 ) : (
-                                                    <>
-                                                        Read full brief <ChevronDown className="size-3.5" />
-                                                    </>
+                                                    <p className="text-[12px] text-muted">
+                                                        No web citations returned by model.
+                                                    </p>
                                                 )}
-                                            </button>
-                                        )}
-                                    </div>
+                                            </div>
 
-                                    {selected_detail.research_brief.key_facts?.length > 0 && (
-                                        <div>
-                                            <h4 className="mb-2 text-[12px] font-bold uppercase tracking-wider text-muted">
-                                                Key claims (verify primary sources before publishing)
-                                            </h4>
-                                            <ul className="space-y-2">
-                                                {selected_detail.research_brief.key_facts.map((fact, idx) => (
-                                                    <li
-                                                        key={idx}
-                                                        className="rounded-xl border border-line bg-surface-subtle p-3 text-[13px]"
-                                                    >
-                                                        <div className="flex flex-wrap items-center justify-between gap-2">
-                                                            <span className="font-medium text-ink">{fact.claim}</span>
-                                                            <span className="rounded bg-surface-muted px-2 py-0.5 font-mono text-[10px] uppercase text-ink-secondary">
-                                                                {fact.confidence} confidence
-                                                            </span>
-                                                        </div>
-                                                        {fact.suggested_primary_source && (
-                                                            <p className="mt-1 text-[12px] text-muted">
-                                                                Suggested primary source:{' '}
-                                                                {fact.suggested_primary_source}
-                                                            </p>
+                                            <div>
+                                                <h4 className="mb-1.5 text-[12px] font-bold uppercase tracking-wider text-muted">
+                                                    Unverified follow-up source leads
+                                                </h4>
+                                                {selected_detail.research_brief.source_leads?.length > 0 ? (
+                                                    <ul className="space-y-1.5 text-[12px]">
+                                                        {selected_detail.research_brief.source_leads.map(
+                                                            (lead, idx) => (
+                                                                <li
+                                                                    key={idx}
+                                                                    className="rounded-lg bg-surface-subtle p-2"
+                                                                >
+                                                                    <span className="font-semibold text-ink">
+                                                                        {lead.publisher_or_institution}
+                                                                    </span>
+                                                                    <span className="block font-mono text-[11px] text-muted">
+                                                                        Query: {lead.search_query}
+                                                                    </span>
+                                                                </li>
+                                                            ),
                                                         )}
-                                                    </li>
-                                                ))}
-                                            </ul>
+                                                    </ul>
+                                                ) : (
+                                                    <p className="text-[12px] text-muted">None listed.</p>
+                                                )}
+                                            </div>
                                         </div>
-                                    )}
-
-                                    <div className="grid gap-4 sm:grid-cols-2">
-                                        <div>
-                                            <h4 className="mb-1.5 text-[12px] font-bold uppercase tracking-wider text-muted">
-                                                Cited web pages ({selected_detail.research_brief.citations?.length ?? 0}
-                                                )
-                                            </h4>
-                                            {selected_detail.research_brief.citations?.length > 0 ? (
-                                                <ul className="space-y-1.5 text-[12px]">
-                                                    {selected_detail.research_brief.citations.map((c, idx) => (
-                                                        <li key={idx}>
-                                                            <a
-                                                                href={c.url}
-                                                                target="_blank"
-                                                                rel="noreferrer"
-                                                                className="inline-flex items-center gap-1 text-forest hover:underline"
-                                                            >
-                                                                <ExternalLink className="size-3 shrink-0" />
-                                                                <span className="truncate">{c.title || c.url}</span>
-                                                            </a>
-                                                        </li>
-                                                    ))}
-                                                </ul>
-                                            ) : (
-                                                <p className="text-[12px] text-muted">
-                                                    No web citations returned by model.
-                                                </p>
-                                            )}
-                                        </div>
-
-                                        <div>
-                                            <h4 className="mb-1.5 text-[12px] font-bold uppercase tracking-wider text-muted">
-                                                Unverified follow-up source leads
-                                            </h4>
-                                            {selected_detail.research_brief.source_leads?.length > 0 ? (
-                                                <ul className="space-y-1.5 text-[12px]">
-                                                    {selected_detail.research_brief.source_leads.map((lead, idx) => (
-                                                        <li key={idx} className="rounded-lg bg-surface-subtle p-2">
-                                                            <span className="font-semibold text-ink">
-                                                                {lead.publisher_or_institution}
-                                                            </span>
-                                                            <span className="block font-mono text-[11px] text-muted">
-                                                                Query: {lead.search_query}
-                                                            </span>
-                                                        </li>
-                                                    ))}
-                                                </ul>
-                                            ) : (
-                                                <p className="text-[12px] text-muted">None listed.</p>
-                                            )}
-                                        </div>
-                                    </div>
-                                </section>
-                            )}
+                                    </section>
+                                )}
 
                             {/* Script Studio */}
                             {selected_detail.scripts.length > 0 &&
                                 (workbenchTab === 'all' || workbenchTab === 'script') && (
-                                <ScriptPanel
-                                    scripts={selected_detail.scripts}
-                                    selectedProviderId={selectedProviderId}
-                                    canEdit={canEdit}
-                                    canReview={canReview}
-                                    isProductionActive={isProductionActive}
-                                />
-                            )}
+                                    <ScriptPanel
+                                        scripts={selected_detail.scripts}
+                                        selectedProviderId={selectedProviderId}
+                                        canEdit={canEdit}
+                                        canReview={canReview}
+                                        isProductionActive={isProductionActive}
+                                    />
+                                )}
 
                             {/* Phase 2 Production */}
                             {(workbenchTab === 'all' || workbenchTab === 'production') && (

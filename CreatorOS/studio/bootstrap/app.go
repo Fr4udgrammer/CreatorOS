@@ -13,6 +13,7 @@ import (
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/inertia"
 	"go.laravel.com/middleware"
+	"go.laravel.com/model"
 	"go.laravel.com/web"
 
 	"app/commands"
@@ -75,9 +76,24 @@ func Options() laravel.Options {
 }
 
 func share(r *web.Request) (inertia.Props, error) {
+	user := models.CurrentUser(r)
+	activeJobs := []models.CreatorJob{}
+	if user != nil {
+		rows, err := model.Query[models.CreatorJob]().
+			WhereEq("tenant_id", user.TenantID).
+			WhereIn("status", []any{models.JobQueued, models.JobRunning}).
+			Latest("created_at").
+			Limit(5).
+			Get(r)
+		if err != nil {
+			return nil, err
+		}
+		activeJobs = rows
+	}
 	return inertia.Props{
-		"name":      config.From(r).App.Name,
-		"auth.user": models.CurrentUser(r),
+		"name":        config.From(r).App.Name,
+		"auth.user":   user,
+		"active_jobs": activeJobs,
 	}, nil
 }
 

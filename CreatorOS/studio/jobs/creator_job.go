@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"strings"
 	"time"
 	"uuid"
 
@@ -33,6 +34,41 @@ func (j RunCreatorJob) JobOptions() queue.Options {
 		Timeout: 12 * time.Minute,
 		Backoff: []time.Duration{15 * time.Second, 30 * time.Second},
 	}
+}
+
+func (j RunCreatorJob) Failed(ctx context.Context, failErr error) error {
+	row, err := model.Query[models.CreatorJob]().
+		WhereEq("id", j.JobID).
+		WhereEq("tenant_id", j.TenantID).
+		First(ctx)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if row.Status == models.JobSucceeded || row.Status == models.JobFailed || row.Status == models.JobCancelled {
+		return nil
+	}
+	msg := ""
+	if row.ErrorMessage != nil && strings.TrimSpace(*row.ErrorMessage) != "" {
+		msg = *row.ErrorMessage
+	} else if failErr != nil {
+		msg = truncateStr(failErr.Error(), 2000)
+	} else {
+		msg = "Background job failed permanently."
+	}
+	now := date.Now(ctx)
+	_, err = model.Query[models.CreatorJob]().
+		WhereEq("id", j.JobID).
+		WhereEq("tenant_id", j.TenantID).
+		WhereIn("status", []any{models.JobQueued, models.JobRunning}).
+		Update(ctx, db.Values{
+			"status":        models.JobFailed,
+			"error_message": msg,
+			"finished_at":   now,
+		})
+	return err
 }
 
 func (j RunCreatorJob) Handle(ctx context.Context) error {
