@@ -120,6 +120,7 @@ export interface ProductionShot {
     visual_format?: string;
     visual_tone?: string;
     visual_model?: string;
+    visual_art_direction?: string;
 }
 
 export interface QCReport {
@@ -241,7 +242,7 @@ export interface YouTubeVideo {
 
 export type PluginCategory = 'video_renderer' | 'research_enrichment' | 'asset_sourcing' | 'tts_voice' | 'post_publish';
 
-export type PluginDriver = 'hyperframes_brag' | 'yt_dlp' | 'ffmpeg' | 'open_assets' | 'http_webhook';
+export type PluginDriver = 'hyperframes_brag' | 'yt_dlp' | 'ffmpeg' | 'open_assets' | 'elevenlabs' | 'http_webhook';
 
 export interface PluginTemplate {
     slug: string;

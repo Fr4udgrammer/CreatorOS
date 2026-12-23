@@ -125,20 +125,106 @@ function resolveSpokenScenes(script, rawShots) {
   });
 }
 
-async function synthesizeSceneVoice(text, voice, rate, pitch, outMp3, outWordsJson) {
-  await execFileAsync(
-    TTS_PYTHON,
-    [
-      TTS_SCRIPT,
-      '--text', text,
-      '--voice', voice,
-      '--rate', rate,
-      '--pitch', pitch,
-      '--out-audio', outMp3,
-      '--out-words', outWordsJson,
-    ],
-    { timeout: 60000 }
-  );
+function buildTTSCacheKey(text, voice, rate, pitch, ttsConfig) {
+  const useElevenLabs = ttsConfig?.provider === 'elevenlabs' && Boolean(ttsConfig?.api_key);
+  const descriptor = useElevenLabs
+    ? {
+        provider: 'elevenlabs',
+        voice: String(ttsConfig.voice_id || 'JBFqnCBsd6RMkjVDRZzb'),
+        model: String(ttsConfig.model_id || 'eleven_multilingual_v2'),
+        stability: typeof ttsConfig.stability === 'number' ? ttsConfig.stability : null,
+        similarity_boost: typeof ttsConfig.similarity_boost === 'number' ? ttsConfig.similarity_boost : null,
+        text,
+      }
+    : {
+        provider: 'edge-tts',
+        voice,
+        rate,
+        pitch,
+        text,
+      };
+  return crypto.createHash('sha256').update(JSON.stringify(descriptor)).digest('hex').slice(0, 24);
+}
+
+async function synthesizeSceneVoiceCached(cacheDir, text, voice, rate, pitch, outMp3, outWordsJson, ttsConfig = null) {
+  const useElevenLabs = ttsConfig?.provider === 'elevenlabs' && Boolean(ttsConfig?.api_key);
+  const cacheKey = buildTTSCacheKey(text, voice, rate, pitch, ttsConfig);
+  const cachedMp3 = path.join(cacheDir, `${cacheKey}.mp3`);
+  const cachedJson = path.join(cacheDir, `${cacheKey}.json`);
+
+  try {
+    const [mp3Stat, rawMeta] = await Promise.all([
+      fs.stat(cachedMp3),
+      fs.readFile(cachedJson, 'utf8'),
+    ]);
+    if (mp3Stat.size >= 256) {
+      const parsed = JSON.parse(rawMeta);
+      if (parsed && Number(parsed.duration) > 0) {
+        await fs.copyFile(cachedMp3, outMp3);
+        await fs.writeFile(outWordsJson, rawMeta, 'utf8');
+        return parsed;
+      }
+    }
+  } catch {
+    // Cache miss or unreadable; synthesize fresh below.
+  }
+
+  const meta = await synthesizeSceneVoice(text, voice, rate, pitch, outMp3, outWordsJson, ttsConfig);
+  const shouldCache =
+    meta &&
+    meta.engine !== 'espeak-ng-fallback' &&
+    (!useElevenLabs || meta.engine === 'elevenlabs');
+
+  if (shouldCache) {
+    try {
+      await fs.mkdir(cacheDir, { recursive: true });
+      const tmpMp3 = `${cachedMp3}.${crypto.randomUUID()}.tmp`;
+      const tmpJson = `${cachedJson}.${crypto.randomUUID()}.tmp`;
+      await fs.copyFile(outMp3, tmpMp3);
+      await fs.writeFile(tmpJson, JSON.stringify(meta), 'utf8');
+      await Promise.all([
+        fs.rename(tmpMp3, cachedMp3),
+        fs.rename(tmpJson, cachedJson),
+      ]);
+    } catch {
+      // Non-fatal cache write error
+    }
+  }
+
+  return meta;
+}
+
+async function synthesizeSceneVoice(text, voice, rate, pitch, outMp3, outWordsJson, ttsConfig = null) {
+  const args = [
+    TTS_SCRIPT,
+    '--text', text,
+    '--rate', rate,
+    '--pitch', pitch,
+    '--out-audio', outMp3,
+    '--out-words', outWordsJson,
+  ];
+  const env = { ...process.env };
+
+  if (ttsConfig && ttsConfig.provider === 'elevenlabs' && ttsConfig.api_key) {
+    args.push(
+      '--provider', 'elevenlabs',
+      '--voice', String(ttsConfig.voice_id || 'JBFqnCBsd6RMkjVDRZzb'),
+      '--fallback-voice', voice,
+      '--model-id', String(ttsConfig.model_id || 'eleven_multilingual_v2'),
+      '--base-url', String(ttsConfig.base_url || 'https://api.elevenlabs.io'),
+    );
+    if (typeof ttsConfig.stability === 'number') {
+      args.push('--stability', String(ttsConfig.stability));
+    }
+    if (typeof ttsConfig.similarity_boost === 'number') {
+      args.push('--similarity-boost', String(ttsConfig.similarity_boost));
+    }
+    env.ELEVENLABS_API_KEY = String(ttsConfig.api_key);
+  } else {
+    args.push('--provider', 'edge-tts', '--voice', voice);
+  }
+
+  await execFileAsync(TTS_PYTHON, args, { timeout: 60000, env });
   return JSON.parse(await fs.readFile(outWordsJson, 'utf8'));
 }
 
@@ -543,6 +629,7 @@ export async function renderAnimatedProject({ renderDir, input, engineLabel = 'h
   const relDir = path.join(channelTenant, projectId);
   const absDir = path.join(renderDir, relDir);
   const compDir = path.join(absDir, 'composition');
+  const ttsCacheDir = path.join(absDir, '.tts_cache');
   const workDir = path.join(absDir, `.work_${crypto.randomUUID()}`);
   await fs.mkdir(absDir, { recursive: true });
   await fs.mkdir(workDir, { recursive: true });
@@ -551,17 +638,20 @@ export async function renderAnimatedProject({ renderDir, input, engineLabel = 'h
   try {
     const spokenScenes = resolveSpokenScenes(script, input.shot_plan);
 
-    // 1. Synthesize all scene voiceovers & amplitude envelopes in parallel
-    let voiceEngineUsed = 'edge-tts';
-    let voiceNameUsed = theme.voice;
-    const synthResults = await mapWithConcurrency(spokenScenes, TTS_CONCURRENCY, async (s, i) => {
+    // 1. Synthesize all scene voiceovers & amplitude envelopes in parallel (reusing cached scene audio)
+    const ttsConfig = input.tts && typeof input.tts === 'object' ? input.tts : null;
+    const useElevenLabs = ttsConfig?.provider === 'elevenlabs' && Boolean(ttsConfig?.api_key);
+    const ttsConcurrency = useElevenLabs ? 2 : TTS_CONCURRENCY;
+    let voiceEngineUsed = useElevenLabs ? 'elevenlabs' : 'edge-tts';
+    let voiceNameUsed = useElevenLabs ? String(ttsConfig.voice_id || 'JBFqnCBsd6RMkjVDRZzb') : theme.voice;
+    const synthResults = await mapWithConcurrency(spokenScenes, ttsConcurrency, async (s, i) => {
       throwIfAborted(localAbort.signal);
       const audioPath = path.join(workDir, `voice_${i}.mp3`);
       const wordsPath = path.join(workDir, `words_${i}.json`);
-      const ttsMeta = await synthesizeSceneVoice(s.spokenText, theme.voice, theme.rate, theme.pitch, audioPath, wordsPath);
-      if (ttsMeta.engine !== 'edge-tts') {
+      const ttsMeta = await synthesizeSceneVoiceCached(ttsCacheDir, s.spokenText, theme.voice, theme.rate, theme.pitch, audioPath, wordsPath, ttsConfig);
+      if (ttsMeta.engine) {
         voiceEngineUsed = ttsMeta.engine;
-        voiceNameUsed = ttsMeta.voice;
+        voiceNameUsed = ttsMeta.voice || voiceNameUsed;
       }
       const [envelope, imageDataUri] = await Promise.all([
         extractAmplitudeEnvelope(audioPath, ENVELOPE_FPS),

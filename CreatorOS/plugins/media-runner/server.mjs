@@ -176,6 +176,7 @@ const server = http.createServer(async (req, res) => {
           'hyperframes_html_bundle',
           'chromium_30fps_animation',
           'edge_tts_neural_voiceover',
+          'elevenlabs_tts',
           'word_level_karaoke_captions',
           'ambient_music_bed',
           'loudnorm_14_lufs',

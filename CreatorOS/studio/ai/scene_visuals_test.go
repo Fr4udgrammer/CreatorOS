@@ -74,3 +74,35 @@ func TestShotNeedsVisualAndRetryClassification(t *testing.T) {
 		t.Fatal("expected PermanentError not to be retryable")
 	}
 }
+
+func TestSavedArtDirectionAndReadyCountResume(t *testing.T) {
+	shots := []models.ProductionShot{
+		{
+			VisualSVG:          `<g><rect width="10" height="10"/><circle cx="5" cy="5" r="2"/><path d="M0 0 L10 10"/></g>`,
+			VisualFormat:       "landscape",
+			VisualTone:         "cartoon",
+			VisualArtDirection: "Detective Maya in navy trench coat, cool snowy Boulder palette.",
+		},
+		{
+			VisualSVG:    `<g><rect width="10" height="10"/><circle cx="5" cy="5" r="2"/><path d="M0 0 L10 10"/></g>`,
+			VisualFormat: "landscape",
+			VisualTone:   "cartoon",
+		},
+		{
+			// Pending scene (e.g. stopped here due to quota)
+		},
+	}
+
+	if got := CountReadyVisuals(shots, "landscape", "cartoon"); got != 2 {
+		t.Fatalf("expected 2 ready visuals, got %d", got)
+	}
+	if got := CountReadyVisuals(shots, "vertical", "cartoon"); got != 0 {
+		t.Fatalf("expected 0 ready visuals for vertical format, got %d", got)
+	}
+	if got := savedArtDirection(shots, "landscape", "cartoon"); got != "Detective Maya in navy trench coat, cool snowy Boulder palette." {
+		t.Fatalf("unexpected saved art direction: %q", got)
+	}
+	if got := savedArtDirection(shots, "vertical", "cartoon"); got != "" {
+		t.Fatalf("expected empty art direction for mismatched format, got %q", got)
+	}
+}

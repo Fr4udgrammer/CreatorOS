@@ -118,6 +118,18 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 		)
 	}
 
+	restoreProjectStatus := func() {
+		rCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = model.Query[models.VideoProject]().
+			WhereEq("id", project.ID).
+			WhereEq("tenant_id", job.TenantID).
+			Update(rCtx, db.Values{
+				"status":     restoreStatus,
+				"updated_at": date.Now(rCtx),
+			})
+	}
+
 	shotPlan := project.ShotPlan.V
 	var reqAIProviderID *uuid.UUID
 	if rawAIID, _ := payload["provider_config_id"].(string); strings.TrimSpace(rawAIID) != "" {
@@ -125,25 +137,38 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 			reqAIProviderID = &parsed
 		}
 	}
-	aiPlan, aiPlanErr := ai.SelectProviderPlan(ctx, job.TenantID, reqAIProviderID, false)
-	if aiPlanErr != nil && regenerateVisuals {
-		_, _ = model.Query[models.VideoProject]().
-			WhereEq("id", project.ID).
-			WhereEq("tenant_id", job.TenantID).
-			Update(ctx, db.Values{
-				"status":     restoreStatus,
-				"updated_at": date.Now(ctx),
-			})
-		return &ai.PermanentError{Message: fmt.Sprintf("No active AI provider configured to generate scene visuals: %v", aiPlanErr)}
-	}
-	if aiPlanErr == nil && aiPlan != nil && len(aiPlan.Candidates) > 0 && len(shotPlan) > 0 {
-		cand := aiPlan.Candidates[0]
-		var candCfgID *uuid.UUID
-		if cand.ConfigID != "" {
-			if parsed, pErr := uuid.Parse(cand.ConfigID); pErr == nil {
-				candCfgID = &parsed
-			}
+
+	var (
+		candCfgID      *uuid.UUID
+		candModelName  string
+		useEnvFallback bool
+		hasAICandidate bool
+	)
+	if _, fromPlan := ai.ProviderCandidateForAttempt(job); fromPlan {
+		candCfgID = job.ProviderConfigID
+		candModelName = ai.SelectedModelName(job)
+		useEnvFallback = ai.UsesEnvironmentFallback(job)
+		hasAICandidate = candCfgID != nil || useEnvFallback || candModelName != ""
+	} else {
+		aiPlan, aiPlanErr := ai.SelectProviderPlan(ctx, job.TenantID, reqAIProviderID, false)
+		if aiPlanErr != nil && regenerateVisuals {
+			restoreProjectStatus()
+			return &ai.PermanentError{Message: fmt.Sprintf("No active AI provider configured to generate scene visuals: %v", aiPlanErr)}
 		}
+		if aiPlanErr == nil && aiPlan != nil && len(aiPlan.Candidates) > 0 {
+			cand := aiPlan.Candidates[0]
+			if cand.ConfigID != "" {
+				if parsed, pErr := uuid.Parse(cand.ConfigID); pErr == nil {
+					candCfgID = &parsed
+				}
+			}
+			candModelName = cand.ModelName
+			useEnvFallback = cand.EnvironmentFallback
+			hasAICandidate = true
+		}
+	}
+
+	if hasAICandidate && len(shotPlan) > 0 {
 		// Avoid re-regenerating completed scenes when a job retries after partial progress was checkpointed.
 		forceRegen := regenerateVisuals && job.Attempts <= 1
 		visRes, visErr := ai.GenerateSceneVisuals(ctx, ai.SceneVisualRequest{
@@ -151,8 +176,8 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 			ProjectID:        project.ID,
 			JobID:            &job.ID,
 			ProviderConfigID: candCfgID,
-			ModelName:        cand.ModelName,
-			UseEnvFallback:   cand.EnvironmentFallback,
+			ModelName:        candModelName,
+			UseEnvFallback:   useEnvFallback,
 			Channel:          channel,
 			Topic:            topic,
 			Script:           script,
@@ -173,13 +198,15 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 			OnProgress: setJobProgress,
 		})
 		if visErr != nil {
-			_, _ = model.Query[models.VideoProject]().
-				WhereEq("id", project.ID).
-				WhereEq("tenant_id", job.TenantID).
-				Update(ctx, db.Values{
-					"status":     restoreStatus,
-					"updated_at": date.Now(ctx),
-				})
+			if len(visRes.Shots) > 0 {
+				ready := ai.CountReadyVisuals(visRes.Shots, format, tone)
+				if ready > 0 && ready < len(visRes.Shots) {
+					pCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					setJobProgress(pCtx, fmt.Sprintf("Saved %d/%d AI scenes — resume later when quota resets", ready, len(visRes.Shots)))
+					cancel()
+				}
+			}
+			restoreProjectStatus()
 			return visErr
 		}
 		shotPlan = visRes.Shots
@@ -196,6 +223,64 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 
 	setJobProgress(ctx, fmt.Sprintf("Rendering video via %s…", plugin.Slug))
 
+	renderInput := map[string]any{
+		"project_id": project.ID.String(),
+		"format":     format,
+		"tone":       tone,
+		"channel":    channel,
+		"topic":      topic,
+		"script": map[string]any{
+			"id":        script.ID.String(),
+			"title":     script.Title,
+			"hook":      script.Hook,
+			"outline":   script.Outline.V,
+			"narration": script.Narration,
+		},
+		"shot_plan": shotPlan,
+		"assets":    assets,
+	}
+
+	rawTTSID, _ := payload["tts_plugin_id"].(string)
+	rawTTSID = strings.TrimSpace(rawTTSID)
+	if rawTTSID != "builtin" {
+		var reqTTSID *uuid.UUID
+		if rawTTSID != "" {
+			if parsed, pErr := uuid.Parse(rawTTSID); pErr == nil {
+				reqTTSID = &parsed
+			}
+		}
+		if ttsPlugin, ttsErr := plugins.ResolveForCategory(ctx, job.TenantID, reqTTSID, models.PluginCategoryTTSVoice, models.DriverElevenLabs); ttsErr == nil && ttsPlugin.Driver == models.DriverElevenLabs {
+			if apiKey := plugins.ResolveSecret(ctx, ttsPlugin); apiKey != "" {
+				baseURL := strings.TrimSpace(ttsPlugin.EndpointURL)
+				if baseURL == "" {
+					baseURL = "https://api.elevenlabs.io"
+				}
+				voiceID, _ := ttsPlugin.Config.V["voice_id"].(string)
+				if strings.TrimSpace(voiceID) == "" {
+					voiceID = "JBFqnCBsd6RMkjVDRZzb"
+				}
+				modelID, _ := ttsPlugin.Config.V["model_id"].(string)
+				if strings.TrimSpace(modelID) == "" {
+					modelID = "eleven_multilingual_v2"
+				}
+				ttsPayload := map[string]any{
+					"provider": "elevenlabs",
+					"api_key":  apiKey,
+					"base_url": baseURL,
+					"voice_id": strings.TrimSpace(voiceID),
+					"model_id": strings.TrimSpace(modelID),
+				}
+				if stab, ok := ttsPlugin.Config.V["stability"].(float64); ok {
+					ttsPayload["stability"] = stab
+				}
+				if sim, ok := ttsPlugin.Config.V["similarity_boost"].(float64); ok {
+					ttsPayload["similarity_boost"] = sim
+				}
+				renderInput["tts"] = ttsPayload
+			}
+		}
+	}
+
 	res, err := plugins.Execute(ctx, plugins.ExecuteRequest{
 		TenantID:  job.TenantID,
 		Plugin:    plugin,
@@ -205,31 +290,10 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 		Hook:      "video_renderer.render",
 		Summary:   fmt.Sprintf("Render %s (%s, %s)", script.Title, format, tone),
 		Timeout:   10 * time.Minute,
-		Input: map[string]any{
-			"project_id": project.ID.String(),
-			"format":     format,
-			"tone":       tone,
-			"channel":    channel,
-			"topic":      topic,
-			"script": map[string]any{
-				"id":        script.ID.String(),
-				"title":     script.Title,
-				"hook":      script.Hook,
-				"outline":   script.Outline.V,
-				"narration": script.Narration,
-			},
-			"shot_plan": shotPlan,
-			"assets":    assets,
-		},
+		Input:     renderInput,
 	})
 	if err != nil {
-		_, _ = model.Query[models.VideoProject]().
-			WhereEq("id", project.ID).
-			WhereEq("tenant_id", job.TenantID).
-			Update(ctx, db.Values{
-				"status":     restoreStatus,
-				"updated_at": date.Now(ctx),
-			})
+		restoreProjectStatus()
 		return &ai.TransientError{Message: fmt.Sprintf("Plugin render failed: %v", err)}
 	}
 

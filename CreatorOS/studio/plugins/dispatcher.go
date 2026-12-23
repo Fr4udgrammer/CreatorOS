@@ -140,6 +140,10 @@ func HealthCheck(ctx context.Context, p models.Plugin) (map[string]any, error) {
 		}, nil
 	}
 
+	if p.Driver == models.DriverElevenLabs {
+		return healthCheckElevenLabs(ctx, p, now, started)
+	}
+
 	cleanBase, err := ssrf.ValidateProviderBaseURL(p.EndpointURL)
 	if err != nil || cleanBase == "" {
 		return nil, fmt.Errorf("invalid plugin endpoint URL")
@@ -185,6 +189,92 @@ func HealthCheck(ctx context.Context, p models.Plugin) (map[string]any, error) {
 		"ok":         true,
 		"latency_ms": latency,
 		"details":    parsed,
+	}, nil
+}
+
+func healthCheckElevenLabs(ctx context.Context, p models.Plugin, now time.Time, started time.Time) (map[string]any, error) {
+	endpoint := strings.TrimSpace(p.EndpointURL)
+	if endpoint == "" {
+		endpoint = "https://api.elevenlabs.io"
+	}
+	cleanBase, err := ssrf.ValidateProviderBaseURL(endpoint)
+	if err != nil || cleanBase == "" {
+		return nil, fmt.Errorf("invalid ElevenLabs endpoint URL")
+	}
+
+	sec := ResolveSecret(ctx, p)
+	if sec == "" {
+		msg := "ElevenLabs API key is required"
+		_, _ = model.Query[models.Plugin]().WhereEq("id", p.ID).Update(ctx, db.Values{
+			"last_health_status": "error",
+			"last_health_error":  msg,
+			"last_health_at":     now,
+			"updated_at":         now,
+		})
+		return nil, fmt.Errorf("%s", msg)
+	}
+
+	voicesURL := strings.TrimRight(cleanBase, "/") + "/v1/voices"
+	res, reqErr := httpclient.Timeout(12*time.Second).
+		AcceptJSON().
+		Header("xi-api-key", sec).
+		Get(ctx, voicesURL)
+	latency := int(time.Since(started).Milliseconds())
+	if reqErr != nil {
+		msg := truncate(reqErr.Error(), 500)
+		_, _ = model.Query[models.Plugin]().WhereEq("id", p.ID).Update(ctx, db.Values{
+			"last_health_status": "error",
+			"last_health_error":  msg,
+			"last_health_at":     now,
+			"updated_at":         now,
+		})
+		return nil, fmt.Errorf("ElevenLabs unreachable: %w", reqErr)
+	}
+	if res.Status >= 400 {
+		msg := fmt.Sprintf("ElevenLabs returned HTTP %d: %s", res.Status, truncate(string(res.Body), 300))
+		_, _ = model.Query[models.Plugin]().WhereEq("id", p.ID).Update(ctx, db.Values{
+			"last_health_status": "error",
+			"last_health_error":  msg,
+			"last_health_at":     now,
+			"updated_at":         now,
+		})
+		return nil, fmt.Errorf("%s", msg)
+	}
+
+	var parsed struct {
+		Voices []struct {
+			VoiceID  string `json:"voice_id"`
+			Name     string `json:"name"`
+			Category string `json:"category"`
+		} `json:"voices"`
+	}
+	_ = json.Unmarshal(res.Body, &parsed)
+
+	voicesSummary := make([]map[string]string, 0, min(len(parsed.Voices), 30))
+	for i, v := range parsed.Voices {
+		if i >= 30 {
+			break
+		}
+		voicesSummary = append(voicesSummary, map[string]string{
+			"voice_id": v.VoiceID,
+			"name":     v.Name,
+			"category": v.Category,
+		})
+	}
+
+	_, _ = model.Query[models.Plugin]().WhereEq("id", p.ID).Update(ctx, db.Values{
+		"last_health_status": "ok",
+		"last_health_error":  nil,
+		"last_health_at":     now,
+		"updated_at":         now,
+	})
+	return map[string]any{
+		"ok":         true,
+		"latency_ms": latency,
+		"details": map[string]any{
+			"voices_count": len(parsed.Voices),
+			"voices":       voicesSummary,
+		},
 	}, nil
 }
 

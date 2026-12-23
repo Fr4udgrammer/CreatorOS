@@ -19,6 +19,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/ai"
 	"app/models"
 	pluginrt "app/plugins"
 	"app/services"
@@ -56,6 +57,7 @@ func (f *StorePlugin) Rules() validation.Rules {
 			models.DriverYtDlp,
 			models.DriverFFmpeg,
 			models.DriverOpenAssets,
+			models.DriverElevenLabs,
 			models.DriverHTTPWebhook,
 		)),
 		rule.Field(&f.EndpointURL, rule.Max(500), rule.Func(validatePluginEndpointRule)),
@@ -103,6 +105,7 @@ func (f *SearchAssetsInput) Rules() validation.Rules {
 
 type RenderProjectInput struct {
 	PluginID          *string `json:"plugin_id"`
+	TTSPluginID       *string `json:"tts_plugin_id"`
 	ProviderConfigID  *string `json:"provider_config_id"`
 	Format            string  `json:"format"`
 	Tone              string  `json:"tone"`
@@ -238,6 +241,15 @@ func InstallTemplate(r *web.Request) *web.Response {
 		uid := user.ID
 		createdBy = &uid
 	}
+	secretHint := "Inherited / optional"
+	if tpl.RequiresSecret {
+		secretHint = "API key required"
+	}
+	defaultCfg := map[string]any{}
+	if tpl.Driver == models.DriverElevenLabs {
+		defaultCfg["voice_id"] = "JBFqnCBsd6RMkjVDRZzb"
+		defaultCfg["model_id"] = "eleven_multilingual_v2"
+	}
 	now := date.Now(r)
 	row := models.Plugin{
 		ID:               uuid.NewV7(),
@@ -248,8 +260,8 @@ func InstallTemplate(r *web.Request) *web.Response {
 		Category:         tpl.Category,
 		Driver:           tpl.Driver,
 		EndpointURL:      endpoint,
-		SecretHint:       "Inherited / optional",
-		Config:           db.NewJSON(map[string]any{}),
+		SecretHint:       secretHint,
+		Config:           db.NewJSON(defaultCfg),
 		Capabilities:     db.NewJSON(tpl.Capabilities),
 		IsEnabled:        true,
 		IsDefault:        true,
@@ -503,6 +515,14 @@ func enqueueRenderProject(r *web.Request) (models.CreatorJob, bool, error) {
 	if tone == "" {
 		tone = "polished"
 	}
+	var reqAIProviderID *uuid.UUID
+	if form.ProviderConfigID != nil && strings.TrimSpace(*form.ProviderConfigID) != "" {
+		if parsed, pErr := uuid.Parse(strings.TrimSpace(*form.ProviderConfigID)); pErr == nil {
+			reqAIProviderID = &parsed
+		}
+	}
+	aiPlan, _ := ai.SelectProviderPlan(r, user.TenantID, reqAIProviderID, false)
+
 	pName := plugin.Slug
 	return actions.EnqueueJob(r, actions.EnqueueInput{
 		TenantID:       user.TenantID,
@@ -511,10 +531,12 @@ func enqueueRenderProject(r *web.Request) (models.CreatorJob, bool, error) {
 		EntityType:     "video_project",
 		EntityID:       proj.ID,
 		ProviderName:   &pName,
+		ProviderPlan:   aiPlan,
 		IdempotencyKey: r.Header.Get("Idempotency-Key"),
 		Payload: map[string]any{
 			"project_id":         proj.ID.String(),
 			"plugin_id":          plugin.ID.String(),
+			"tts_plugin_id":      form.TTSPluginID,
 			"provider_config_id": form.ProviderConfigID,
 			"format":             format,
 			"tone":               tone,
@@ -549,12 +571,19 @@ func createPlugin(r *web.Request) (models.PublicPlugin, error) {
 		return models.PublicPlugin{}, err
 	}
 
-	endpoint, err := ssrf.ValidateProviderBaseURL(form.EndpointURL)
+	rawEndpoint := strings.TrimSpace(form.EndpointURL)
+	if form.Driver == models.DriverElevenLabs && rawEndpoint == "" {
+		rawEndpoint = "https://api.elevenlabs.io"
+	}
+	endpoint, err := ssrf.ValidateProviderBaseURL(rawEndpoint)
 	if err != nil {
 		return models.PublicPlugin{}, &web.Error{Status: http.StatusUnprocessableEntity, Message: err.Error()}
 	}
 	if form.Driver != models.DriverOpenAssets && endpoint == "" {
 		return models.PublicPlugin{}, &web.Error{Status: http.StatusUnprocessableEntity, Message: "Plugin endpoint URL is required"}
+	}
+	if form.Driver == models.DriverElevenLabs && strings.TrimSpace(form.Secret) == "" {
+		return models.PublicPlugin{}, &web.Error{Status: http.StatusUnprocessableEntity, Message: "ElevenLabs API key is required"}
 	}
 
 	encrypted := ""
@@ -575,7 +604,18 @@ func createPlugin(r *web.Request) (models.PublicPlugin, error) {
 	if cfg == nil {
 		cfg = map[string]any{}
 	}
+	if form.Driver == models.DriverElevenLabs {
+		if v, _ := cfg["voice_id"].(string); strings.TrimSpace(v) == "" {
+			cfg["voice_id"] = "JBFqnCBsd6RMkjVDRZzb"
+		}
+		if m, _ := cfg["model_id"].(string); strings.TrimSpace(m) == "" {
+			cfg["model_id"] = "eleven_multilingual_v2"
+		}
+	}
 	caps := form.Capabilities
+	if len(caps) == 0 && form.Driver == models.DriverElevenLabs {
+		caps = []string{"neural_tts", "word_timestamps", "multilingual_v2", "custom_voices"}
+	}
 	if caps == nil {
 		caps = []string{}
 	}

@@ -1,5 +1,5 @@
 import { Head, router, useForm, usePage } from '@inertiajs/react';
-import { Activity, ExternalLink, Plus, Power, Puzzle, Star, Trash2, Zap } from 'lucide-react';
+import { Activity, ExternalLink, Plus, Power, Puzzle, Settings2, Star, Trash2, Zap } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import StudioLayout from '../../layouts/StudioLayout';
 import { csrfHeaders } from '../../lib/csrf';
@@ -28,12 +28,40 @@ const CATEGORY_LABELS: Record<PluginCategory, string> = {
     post_publish: 'Post-Publish',
 };
 
+const ELEVENLABS_VOICE_PRESETS = [
+    { id: 'JBFqnCBsd6RMkjVDRZzb', label: 'George — Warm British Narrator' },
+    { id: '21m00Tcm4TlvDq8ikWAM', label: 'Rachel — Calm American' },
+    { id: 'pNInz6obpgDQGcFmaJgB', label: 'Adam — Deep Documentary' },
+    { id: 'EXAVITQu4vr4xnSDxMaL', label: 'Sarah — Soft Expressive' },
+    { id: 'ErXwobaYiN019PkySvjV', label: 'Antoni — Crisp Explainer' },
+    { id: 'TxGEqnHWrfWFTfGW9XjX', label: 'Josh — Energetic YouTube' },
+];
+
+const ELEVENLABS_MODELS = [
+    { id: 'eleven_multilingual_v2', label: 'Multilingual v2 (Highest Quality)' },
+    { id: 'eleven_turbo_v2_5', label: 'Turbo v2.5 (Fast & Natural)' },
+    { id: 'eleven_flash_v2_5', label: 'Flash v2.5 (Lowest Latency)' },
+    { id: 'eleven_monolingual_v1', label: 'English v1 (Classic)' },
+];
+
+interface ElevenLabsVoice {
+    voice_id: string;
+    name: string;
+    category?: string;
+}
+
 export default function PluginsIndex({ plugins, catalog, executions, deliveries }: Props) {
     const user = usePage<SharedPageProps>().props.auth.user;
     const canEdit = user?.role === 'admin' || user?.role === 'editor';
 
     const [testingId, setTestingId] = useState<string | null>(null);
     const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
+    const [discoveredVoices, setDiscoveredVoices] = useState<Record<string, ElevenLabsVoice[]>>({});
+    const [editingId, setEditingId] = useState<string | null>(null);
+    const [editSecret, setEditSecret] = useState('');
+    const [editVoiceId, setEditVoiceId] = useState('');
+    const [editModelId, setEditModelId] = useState('eleven_multilingual_v2');
+    const [savingEdit, setSavingEdit] = useState(false);
     const [localToast, setLocalToast] = useState<string | null>(null);
     const [telemetryTab, setTelemetryTab] = useState<'executions' | 'webhooks'>('executions');
 
@@ -44,6 +72,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
         driver: PluginDriver;
         endpoint_url: string;
         secret: string;
+        config: Record<string, string>;
         is_default: boolean;
     }>({
         slug: '',
@@ -52,14 +81,61 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
         driver: 'http_webhook',
         endpoint_url: '',
         secret: '',
+        config: {
+            voice_id: 'JBFqnCBsd6RMkjVDRZzb',
+            model_id: 'eleven_multilingual_v2',
+        },
         is_default: false,
     });
 
     function handleCreate(e: FormEvent) {
         e.preventDefault();
+        form.transform((data) => ({
+            ...data,
+            config: data.driver === 'elevenlabs' ? data.config : {},
+        }));
         form.post('/plugins', {
             preserveScroll: true,
             onSuccess: () => form.reset(),
+        });
+    }
+
+    function openEdit(p: PublicPlugin) {
+        if (editingId === p.id) {
+            setEditingId(null);
+            return;
+        }
+        setEditingId(p.id);
+        setEditSecret('');
+        setEditVoiceId(typeof p.config?.voice_id === 'string' && p.config.voice_id ? p.config.voice_id : 'JBFqnCBsd6RMkjVDRZzb');
+        setEditModelId(typeof p.config?.model_id === 'string' && p.config.model_id ? p.config.model_id : 'eleven_multilingual_v2');
+    }
+
+    function savePluginEdit(p: PublicPlugin) {
+        setSavingEdit(true);
+        const existingCfg: Record<string, string> = {};
+        for (const [k, v] of Object.entries(p.config || {})) {
+            if (typeof v === 'string') {
+                existingCfg[k] = v;
+            }
+        }
+        const payload: { config: Record<string, string>; secret?: string } = {
+            config: {
+                ...existingCfg,
+                voice_id: editVoiceId.trim() || 'JBFqnCBsd6RMkjVDRZzb',
+                model_id: editModelId.trim() || 'eleven_multilingual_v2',
+            },
+        };
+        if (editSecret.trim() !== '') {
+            payload.secret = editSecret.trim();
+        }
+        router.patch(`/plugins/${p.id}`, payload, {
+            preserveScroll: true,
+            onFinish: () => setSavingEdit(false),
+            onSuccess: () => {
+                setEditingId(null);
+                setEditSecret('');
+            },
         });
     }
 
@@ -77,9 +153,14 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                     [p.id]: { ok: false, text: body.message || body.detail || 'Health check failed' },
                 }));
             } else {
+                const voicesCount = body.details?.voices_count;
+                if (Array.isArray(body.details?.voices)) {
+                    setDiscoveredVoices((prev) => ({ ...prev, [p.id]: body.details.voices }));
+                }
+                const suffix = typeof voicesCount === 'number' ? ` · ${voicesCount} voices` : '';
                 setTestResults((prev) => ({
                     ...prev,
-                    [p.id]: { ok: true, text: `Healthy (${body.latency_ms}ms)` },
+                    [p.id]: { ok: true, text: `Healthy (${body.latency_ms}ms${suffix})` },
                 }));
                 router.reload({ only: ['plugins'] });
             }
@@ -168,9 +249,30 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                         driver: 'http_webhook',
                                                         endpoint_url: tpl.default_endpoint,
                                                         secret: '',
+                                                        config: {
+                                                            voice_id: 'JBFqnCBsd6RMkjVDRZzb',
+                                                            model_id: 'eleven_multilingual_v2',
+                                                        },
                                                         is_default: false,
                                                     });
                                                     document.getElementById('pl-url')?.focus();
+                                                    return;
+                                                }
+                                                if (tpl.driver === 'elevenlabs') {
+                                                    form.setData({
+                                                        slug: tpl.slug,
+                                                        name: tpl.name,
+                                                        category: tpl.category,
+                                                        driver: 'elevenlabs',
+                                                        endpoint_url: tpl.default_endpoint,
+                                                        secret: '',
+                                                        config: {
+                                                            voice_id: 'JBFqnCBsd6RMkjVDRZzb',
+                                                            model_id: 'eleven_multilingual_v2',
+                                                        },
+                                                        is_default: true,
+                                                    });
+                                                    document.getElementById('pl-secret')?.focus();
                                                     return;
                                                 }
                                                 router.post(
@@ -185,8 +287,10 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                     : 'bg-forest text-white hover:bg-forest-dark'
                                             }`}
                                         >
-                                            {tpl.driver === 'http_webhook'
-                                                ? 'Configure →'
+                                            {tpl.driver === 'http_webhook' || tpl.driver === 'elevenlabs'
+                                                ? isInstalled
+                                                    ? 'Add Another →'
+                                                    : 'Configure →'
                                                 : isInstalled
                                                   ? 'Ensure Enabled'
                                                   : 'Install'}
@@ -249,6 +353,19 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                             <p className="mt-1 truncate font-mono text-[12px] text-muted">
                                                 {p.endpoint_url}
                                             </p>
+                                            {p.driver === 'elevenlabs' && (
+                                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-secondary">
+                                                    <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono">
+                                                        voice: {String(p.config?.voice_id || 'JBFqnCBsd6RMkjVDRZzb')}
+                                                    </span>
+                                                    <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono">
+                                                        model: {String(p.config?.model_id || 'eleven_multilingual_v2')}
+                                                    </span>
+                                                    <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono">
+                                                        key: {p.secret_hint || (p.has_secret ? 'Configured' : 'Missing')}
+                                                    </span>
+                                                </div>
+                                            )}
                                             {ping && (
                                                 <p
                                                     className={`mt-1 text-[12px] font-medium ${
@@ -265,6 +382,16 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
 
                                         {canEdit && (
                                             <div className="flex flex-wrap items-center gap-1.5">
+                                                {p.driver === 'elevenlabs' && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openEdit(p)}
+                                                        className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-semibold text-ink-secondary hover:bg-surface-subtle hover:text-ink"
+                                                    >
+                                                        <Settings2 className="size-3.5" />
+                                                        {editingId === p.id ? 'Close' : 'Configure'}
+                                                    </button>
+                                                )}
                                                 <button
                                                     type="button"
                                                     disabled={testingId === p.id}
@@ -318,6 +445,92 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                             </div>
                                         )}
                                     </div>
+                                    {canEdit && editingId === p.id && p.driver === 'elevenlabs' && (
+                                        <div className="mt-3 space-y-2.5 border-t border-line pt-3">
+                                            <div className="grid gap-2.5 sm:grid-cols-2">
+                                                <div>
+                                                    <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                                                        Voice ID
+                                                    </label>
+                                                    <input
+                                                        value={editVoiceId}
+                                                        onChange={(e) => setEditVoiceId(e.target.value)}
+                                                        placeholder="JBFqnCBsd6RMkjVDRZzb"
+                                                        className="w-full rounded-lg border border-line-strong px-2.5 py-1.5 font-mono text-[12px]"
+                                                    />
+                                                    <select
+                                                        aria-label="Preset ElevenLabs voice"
+                                                        value=""
+                                                        onChange={(e) => {
+                                                            if (e.target.value) setEditVoiceId(e.target.value);
+                                                        }}
+                                                        className="mt-1.5 w-full rounded-lg border border-line bg-surface-subtle px-2 py-1 text-[11px] text-ink-secondary"
+                                                    >
+                                                        <option value="">
+                                                            {discoveredVoices[p.id]?.length
+                                                                ? 'Pick from your ElevenLabs account voices…'
+                                                                : 'Or pick a popular ElevenLabs preset…'}
+                                                        </option>
+                                                        {(discoveredVoices[p.id] || []).map((v) => (
+                                                            <option key={v.voice_id} value={v.voice_id}>
+                                                                {v.name} ({v.voice_id.slice(0, 8)}…)
+                                                            </option>
+                                                        ))}
+                                                        {ELEVENLABS_VOICE_PRESETS.map((v) => (
+                                                            <option key={v.id} value={v.id}>
+                                                                {v.label}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                                                        Model ID
+                                                    </label>
+                                                    <select
+                                                        value={editModelId}
+                                                        onChange={(e) => setEditModelId(e.target.value)}
+                                                        className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                                    >
+                                                        {ELEVENLABS_MODELS.map((m) => (
+                                                            <option key={m.id} value={m.id}>
+                                                                {m.label}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            </div>
+                                            <div>
+                                                <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                                                    Update API Key (leave blank to keep existing)
+                                                </label>
+                                                <input
+                                                    type="password"
+                                                    value={editSecret}
+                                                    onChange={(e) => setEditSecret(e.target.value)}
+                                                    placeholder="sk_…"
+                                                    className="w-full rounded-lg border border-line-strong px-2.5 py-1.5 font-mono text-[12px]"
+                                                />
+                                            </div>
+                                            <div className="flex justify-end gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setEditingId(null)}
+                                                    className="rounded-lg border border-line px-3 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle"
+                                                >
+                                                    Cancel
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={savingEdit}
+                                                    onClick={() => savePluginEdit(p)}
+                                                    className="rounded-lg bg-forest px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-forest-dark disabled:opacity-50"
+                                                >
+                                                    {savingEdit ? 'Saving…' : 'Save ElevenLabs Settings'}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
                                 </article>
                             );
                         })
@@ -400,10 +613,24 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     <select
                                         id="pl-drv"
                                         value={form.data.driver}
-                                        onChange={(e) => form.setData('driver', e.target.value as PluginDriver)}
+                                        onChange={(e) => {
+                                            const drv = e.target.value as PluginDriver;
+                                            form.setData('driver', drv);
+                                            if (drv === 'elevenlabs') {
+                                                form.setData((prev) => ({
+                                                    ...prev,
+                                                    driver: 'elevenlabs',
+                                                    category: 'tts_voice',
+                                                    endpoint_url: prev.endpoint_url || 'https://api.elevenlabs.io',
+                                                    slug: prev.slug || 'elevenlabs-tts',
+                                                    name: prev.name || 'ElevenLabs Neural Voice',
+                                                }));
+                                            }
+                                        }}
                                         className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[12px]"
                                     >
                                         <option value="http_webhook">Custom HTTP Webhook</option>
+                                        <option value="elevenlabs">ElevenLabs Neural Voice</option>
                                         <option value="hyperframes_brag">HyperFrames / Brag</option>
                                         <option value="yt_dlp">yt-dlp Research</option>
                                         <option value="ffmpeg">FFmpeg Packager</option>
@@ -439,17 +666,97 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     htmlFor="pl-secret"
                                     className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                                 >
-                                    Bearer / HMAC Secret or API Key (optional)
+                                    {form.data.driver === 'elevenlabs'
+                                        ? 'ElevenLabs API Key (xi-api-key)'
+                                        : 'Bearer / HMAC Secret or API Key (optional)'}
                                 </label>
                                 <input
                                     id="pl-secret"
                                     type="password"
+                                    required={form.data.driver === 'elevenlabs'}
                                     value={form.data.secret}
                                     onChange={(e) => form.setData('secret', e.target.value)}
-                                    placeholder="Encrypted via APP_KEY"
+                                    placeholder={
+                                        form.data.driver === 'elevenlabs' ? 'sk_… (Encrypted via APP_KEY)' : 'Encrypted via APP_KEY'
+                                    }
                                     className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px]"
                                 />
+                                {form.errors.secret && (
+                                    <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                        {form.errors.secret}
+                                    </p>
+                                )}
                             </div>
+
+                            {form.data.driver === 'elevenlabs' && (
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    <div>
+                                        <label
+                                            htmlFor="pl-el-voice"
+                                            className="mb-1 block text-[12px] font-semibold text-ink-secondary"
+                                        >
+                                            Voice ID
+                                        </label>
+                                        <input
+                                            id="pl-el-voice"
+                                            value={form.data.config.voice_id || ''}
+                                            onChange={(e) =>
+                                                form.setData('config', {
+                                                    ...form.data.config,
+                                                    voice_id: e.target.value,
+                                                })
+                                            }
+                                            placeholder="JBFqnCBsd6RMkjVDRZzb"
+                                            className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px]"
+                                        />
+                                        <select
+                                            aria-label="Popular ElevenLabs voices"
+                                            value=""
+                                            onChange={(e) => {
+                                                if (e.target.value) {
+                                                    form.setData('config', {
+                                                        ...form.data.config,
+                                                        voice_id: e.target.value,
+                                                    });
+                                                }
+                                            }}
+                                            className="mt-1.5 w-full rounded-lg border border-line bg-surface-subtle px-2 py-1 text-[11px] text-ink-secondary"
+                                        >
+                                            <option value="">Pick a popular voice preset…</option>
+                                            {ELEVENLABS_VOICE_PRESETS.map((v) => (
+                                                <option key={v.id} value={v.id}>
+                                                    {v.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label
+                                            htmlFor="pl-el-model"
+                                            className="mb-1 block text-[12px] font-semibold text-ink-secondary"
+                                        >
+                                            Model
+                                        </label>
+                                        <select
+                                            id="pl-el-model"
+                                            value={form.data.config.model_id || 'eleven_multilingual_v2'}
+                                            onChange={(e) =>
+                                                form.setData('config', {
+                                                    ...form.data.config,
+                                                    model_id: e.target.value,
+                                                })
+                                            }
+                                            className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[12px]"
+                                        >
+                                            {ELEVENLABS_MODELS.map((m) => (
+                                                <option key={m.id} value={m.id}>
+                                                    {m.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+                            )}
 
                             <label className="flex items-center gap-2 text-[13px] text-ink-secondary">
                                 <input

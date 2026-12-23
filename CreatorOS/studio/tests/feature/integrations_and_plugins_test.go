@@ -69,6 +69,35 @@ func TestOpenSourcePluginsRenderYouTubeAndSignedN8NWebhooks(t *testing.T) {
 	}).AssertCreated()
 	_ = ytPluginRes
 
+	// ElevenLabs requires an API key
+	client.ActingAs(&editor).PostJSON("/api/v1/plugins", map[string]any{
+		"slug":     "elevenlabs-missing-key",
+		"name":     "ElevenLabs Missing Key",
+		"category": "tts_voice",
+		"driver":   "elevenlabs",
+	}).AssertUnprocessable()
+
+	elSecret := "sk_elevenlabs_test_secret_12345"
+	elPluginRes := client.ActingAs(&editor).PostJSON("/api/v1/plugins", map[string]any{
+		"slug":         "elevenlabs-tts",
+		"name":         "ElevenLabs Neural Voice",
+		"category":     "tts_voice",
+		"driver":       "elevenlabs",
+		"endpoint_url": "https://api.elevenlabs.io",
+		"secret":       elSecret,
+		"config": map[string]any{
+			"voice_id": "JBFqnCBsd6RMkjVDRZzb",
+			"model_id": "eleven_multilingual_v2",
+		},
+		"is_default": true,
+	}).AssertCreated()
+	if strings.Contains(elPluginRes.Body, elSecret) {
+		t.Fatal("ElevenLabs plugin API leaked raw API key")
+	}
+	elPluginID := elPluginRes.JSON[struct {
+		Plugin models.PublicPlugin `json:"plugin"`
+	}]().Plugin.ID.String()
+
 	// Seed topic -> approved script -> project with shot plan
 	topic := models.Topic{
 		ID:        uuid.NewV7(),
@@ -123,10 +152,28 @@ func TestOpenSourcePluginsRenderYouTubeAndSignedN8NWebhooks(t *testing.T) {
 	absArtifact := filepath.Join(renderRoot, relArtifact)
 	var seenN8NSig string
 	var publishedRecordID string
+	var seenElevenLabsKeyHeader string
+	var seenRenderTTSProvider string
+	var seenRenderTTSVoice string
 
 	httpclienttest.New(client).
+		Respond("api.elevenlabs.io/v1/voices", httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
+			seenElevenLabsKeyHeader = req.Header.Get("xi-api-key")
+			return httpclienttest.JSON(map[string]any{
+				"voices": []map[string]any{
+					{"voice_id": "JBFqnCBsd6RMkjVDRZzb", "name": "George", "category": "premade"},
+					{"voice_id": "21m00Tcm4TlvDq8ikWAM", "name": "Rachel", "category": "premade"},
+				},
+			})
+		})).
 		Respond("runner.example.com/plugins/hyperframes/health", httpclienttest.JSON(map[string]any{"ok": true})).
-		Respond("runner.example.com/plugins/hyperframes/execute", httpclienttest.AnswerFunc(func(*httpclienttest.Request) httpclienttest.Answer {
+		Respond("runner.example.com/plugins/hyperframes/execute", httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
+			if inp, ok := req.Data()["input"].(map[string]any); ok {
+				if ttsMap, ok := inp["tts"].(map[string]any); ok {
+					seenRenderTTSProvider, _ = ttsMap["provider"].(string)
+					seenRenderTTSVoice, _ = ttsMap["voice_id"].(string)
+				}
+			}
 			_ = os.MkdirAll(filepath.Dir(absArtifact), 0o755)
 			_ = os.WriteFile(absArtifact, []byte("FAKE-MP4-BYTES"), 0o644)
 			return httpclienttest.JSON(map[string]any{
@@ -179,16 +226,28 @@ func TestOpenSourcePluginsRenderYouTubeAndSignedN8NWebhooks(t *testing.T) {
 		"asset_type": "image",
 	}).AssertOK().AssertJSONPath("results.0.license_name", "CC BY-SA 4.0")
 
-	// Test plugin health endpoint
+	// Test plugin health endpoint (renderer + ElevenLabs)
 	client.ActingAs(&editor).PostJSON("/api/v1/plugins/"+renderPluginID+"/test", nil).
 		AssertOK().
 		AssertJSONPath("ok", true)
+
+	client.ActingAs(&editor).PostJSON("/api/v1/plugins/"+elPluginID+"/test", nil).
+		AssertOK().
+		AssertJSONPath("ok", true).
+		AssertJSONPath("details.voices_count", 2)
+	if seenElevenLabsKeyHeader != elSecret {
+		t.Fatalf("expected xi-api-key header %q, got %q", elSecret, seenElevenLabsKeyHeader)
+	}
 
 	// 2. Render video via plugin_render & download artifact from /media
 	client.ActingAs(&editor).PostJSON("/api/v1/video-projects/"+projectID.String()+"/render", map[string]any{
 		"format": "vertical",
 		"tone":   "cinematic",
 	}).AssertStatus(http.StatusAccepted)
+
+	if seenRenderTTSProvider != "elevenlabs" || seenRenderTTSVoice != "JBFqnCBsd6RMkjVDRZzb" {
+		t.Fatalf("expected ElevenLabs TTS config forwarded to renderer, got provider=%q voice=%q", seenRenderTTSProvider, seenRenderTTSVoice)
+	}
 
 	updatedProj, err := model.Find[models.VideoProject](client.Context(), projectID.String())
 	if err != nil {

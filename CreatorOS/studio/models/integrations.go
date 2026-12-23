@@ -124,6 +124,7 @@ const (
 	DriverYtDlp           PluginDriver = "yt_dlp"
 	DriverFFmpeg          PluginDriver = "ffmpeg"
 	DriverOpenAssets      PluginDriver = "open_assets"
+	DriverElevenLabs      PluginDriver = "elevenlabs"
 	DriverHTTPWebhook     PluginDriver = "http_webhook"
 )
 
@@ -183,6 +184,17 @@ var PluginCatalog = []PluginTemplate{
 		Capabilities:    []string{"wikimedia_commons", "pexels_optional", "attribution_autofill"},
 		OpenSourceRepo:  "https://www.mediawiki.org/wiki/API:Main_page",
 		RequiresSecret:  false,
+	},
+	{
+		Slug:            "elevenlabs-tts",
+		Name:            "ElevenLabs Neural Voice",
+		Category:        PluginCategoryTTSVoice,
+		Driver:          DriverElevenLabs,
+		Description:     "Studio-grade ElevenLabs voiceovers with exact word-level timestamps for karaoke captions. Uses your encrypted API key and Voice ID.",
+		DefaultEndpoint: "https://api.elevenlabs.io",
+		Capabilities:    []string{"neural_tts", "word_timestamps", "multilingual_v2", "custom_voices"},
+		OpenSourceRepo:  "",
+		RequiresSecret:  true,
 	},
 	{
 		Slug:            "custom-http-plugin",

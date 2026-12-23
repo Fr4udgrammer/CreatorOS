@@ -149,6 +149,25 @@ func shotNeedsVisual(s models.ProductionShot, format, tone string, force bool) b
 		s.VisualTone != tone
 }
 
+func savedArtDirection(shots []models.ProductionShot, format, tone string) string {
+	for _, s := range shots {
+		if !shotNeedsVisual(s, format, tone, false) && strings.TrimSpace(s.VisualArtDirection) != "" {
+			return strings.TrimSpace(s.VisualArtDirection)
+		}
+	}
+	return ""
+}
+
+func CountReadyVisuals(shots []models.ProductionShot, format, tone string) int {
+	ready := 0
+	for _, s := range shots {
+		if !shotNeedsVisual(s, format, tone, false) {
+			ready++
+		}
+	}
+	return ready
+}
+
 func isRetryableVisualErr(err error) bool {
 	if err == nil {
 		return false
@@ -245,7 +264,9 @@ func GenerateSceneVisuals(ctx context.Context, req SceneVisualRequest) (SceneVis
 
 	emitProgress := func(msg string) {
 		if req.OnProgress != nil {
-			req.OnProgress(ctx, msg)
+			pCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			req.OnProgress(pCtx, msg)
 		}
 	}
 
@@ -257,9 +278,34 @@ func GenerateSceneVisuals(ctx context.Context, req SceneVisualRequest) (SceneVis
 		mu.Unlock()
 		emitProgress(fmt.Sprintf("Generating visuals: %d/%d scenes ready", ready, totalShots))
 		if req.OnBatchSaved != nil {
-			return req.OnBatchSaved(ctx, snapshot, ready, totalShots)
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			return req.OnBatchSaved(saveCtx, snapshot, ready, totalShots)
 		}
 		return nil
+	}
+
+	if req.ForceRegenerate {
+		// Clear existing visuals and checkpoint before regenerating so a mid-run quota error
+		// leaves remaining scenes empty and cleanly resumable later.
+		for i := range shots {
+			shots[i].VisualSVG = ""
+			shots[i].VisualSummary = ""
+			shots[i].VisualBGTop = ""
+			shots[i].VisualBGBottom = ""
+			shots[i].VisualCaptionColor = ""
+			shots[i].VisualCaptionStroke = ""
+			shots[i].VisualMotion = ""
+			shots[i].VisualFormat = ""
+			shots[i].VisualTone = ""
+			shots[i].VisualModel = ""
+			shots[i].VisualArtDirection = ""
+		}
+		if err := checkpoint(); err != nil {
+			return SceneVisualResult{}, err
+		}
+	} else {
+		artDirection = savedArtDirection(shots, req.Format, req.Tone)
 	}
 
 	// Process 2 scenes per call for rich artwork without hitting LLM completion token limits.
@@ -339,19 +385,28 @@ func GenerateSceneVisuals(ctx context.Context, req SceneVisualRequest) (SceneVis
 		return nil
 	}
 
-	// Run batch 1 sequentially to establish art_direction for character & palette consistency.
-	if err := processBatch(ctx, batches[0]); err != nil {
-		return SceneVisualResult{}, err
+	// Run batch 1 sequentially when starting fresh to establish art_direction for character & palette consistency.
+	remainingBatches := batches
+	if artDirection == "" {
+		if err := processBatch(ctx, batches[0]); err != nil {
+			return SceneVisualResult{
+				Shots:        shots,
+				Generated:    generatedCount,
+				ModelUsed:    modelUsed,
+				ArtDirection: artDirection,
+			}, err
+		}
+		remainingBatches = batches[1:]
 	}
 
 	// Run remaining batches with bounded concurrency (up to 3 in flight) to cut wall-clock latency ~3x.
-	if len(batches) > 1 {
+	if len(remainingBatches) > 0 {
 		const maxWorkers = 3
 		waveCtx, cancelWave := context.WithCancel(ctx)
 		defer cancelWave()
 
-		jobsCh := make(chan []int, len(batches)-1)
-		for _, b := range batches[1:] {
+		jobsCh := make(chan []int, len(remainingBatches))
+		for _, b := range remainingBatches {
 			jobsCh <- b
 		}
 		close(jobsCh)
@@ -359,7 +414,7 @@ func GenerateSceneVisuals(ctx context.Context, req SceneVisualRequest) (SceneVis
 		var wg sync.WaitGroup
 		var errMu sync.Mutex
 		var firstErr error
-		workers := min(maxWorkers, len(batches)-1)
+		workers := min(maxWorkers, len(remainingBatches))
 		for w := 0; w < workers; w++ {
 			wg.Add(1)
 			go func() {
@@ -382,7 +437,12 @@ func GenerateSceneVisuals(ctx context.Context, req SceneVisualRequest) (SceneVis
 		}
 		wg.Wait()
 		if firstErr != nil {
-			return SceneVisualResult{}, firstErr
+			return SceneVisualResult{
+				Shots:        shots,
+				Generated:    generatedCount,
+				ModelUsed:    modelUsed,
+				ArtDirection: artDirection,
+			}, firstErr
 		}
 	}
 
@@ -504,6 +564,9 @@ func generateVisualBatch(
 		shots[idx].VisualFormat = req.Format
 		shots[idx].VisualTone = req.Tone
 		shots[idx].VisualModel = usedModel
+		if *artDirection != "" {
+			shots[idx].VisualArtDirection = *artDirection
+		}
 		applied++
 		*generatedCount++
 	}

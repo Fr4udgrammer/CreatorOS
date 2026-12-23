@@ -13,7 +13,7 @@ import {
     Upload,
     XCircle,
 } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { csrfHeaders } from '../lib/csrf';
 import type {
     OpenAssetCandidate,
@@ -49,10 +49,36 @@ export function ProductionPanel({
 }: ProductionPanelProps) {
     const [activeSceneBanner, setActiveSceneBanner] = useState<number | null>(null);
     const renderPlugins = plugins.filter((p) => p.category === 'video_renderer' && p.is_enabled);
+    const ttsPlugins = plugins.filter((p) => p.category === 'tts_voice' && p.is_enabled);
+    const defaultTtsPlugin = ttsPlugins.find((p) => p.is_default) ?? ttsPlugins[0];
     const [renderPluginId, setRenderPluginId] = useState<string>(renderPlugins[0]?.id ?? '');
-    const [renderFormat, setRenderFormat] = useState<'landscape' | 'vertical' | 'square'>('landscape');
-    const [renderTone, setRenderTone] = useState<string>('cartoon');
+    const [ttsPluginId, setTtsPluginId] = useState<string>(defaultTtsPlugin?.id ?? 'builtin');
+    const firstSavedVisual = (project?.shot_plan ?? []).find((s) => Boolean(s.visual_svg?.trim()));
+    const initialFormat =
+        firstSavedVisual?.visual_format === 'vertical' ||
+        firstSavedVisual?.visual_format === 'square' ||
+        firstSavedVisual?.visual_format === 'landscape'
+            ? firstSavedVisual.visual_format
+            : 'landscape';
+    const initialTone = firstSavedVisual?.visual_tone || 'cartoon';
+
+    const [renderFormat, setRenderFormat] = useState<'landscape' | 'vertical' | 'square'>(initialFormat);
+    const [renderTone, setRenderTone] = useState<string>(initialTone);
     const [publishPrivacy, setPublishPrivacy] = useState<YouTubePrivacy>(youtubeBinding?.default_privacy ?? 'private');
+
+    useEffect(() => {
+        const saved = (project?.shot_plan ?? []).find((s) => Boolean(s.visual_svg?.trim()));
+        if (
+            saved?.visual_format === 'landscape' ||
+            saved?.visual_format === 'vertical' ||
+            saved?.visual_format === 'square'
+        ) {
+            setRenderFormat(saved.visual_format);
+        }
+        if (saved?.visual_tone) {
+            setRenderTone(saved.visual_tone);
+        }
+    }, [project?.id]);
 
     const [assetQuery, setAssetQuery] = useState('');
     const [assetResults, setAssetResults] = useState<OpenAssetCandidate[]>([]);
@@ -110,6 +136,19 @@ export function ProductionPanel({
     const assets = project.assets ?? [];
     const verifiedScenes = new Set(assets.filter((a) => a.license_status === 'verified').map((a) => a.scene_number));
     const coveragePct = shots.length > 0 ? Math.round((verifiedScenes.size / shots.length) * 100) : 0;
+
+    const savedVisualsMatching = shots.filter(
+        (s) => Boolean(s.visual_svg?.trim()) && s.visual_format === renderFormat && s.visual_tone === renderTone,
+    ).length;
+    const savedVisualsAny = shots.filter((s) => Boolean(s.visual_svg?.trim())).length;
+    const nextPendingScene =
+        shots.findIndex(
+            (s) => !s.visual_svg?.trim() || s.visual_format !== renderFormat || s.visual_tone !== renderTone,
+        ) + 1;
+    const isResumable = savedVisualsMatching > 0 && savedVisualsMatching < shots.length;
+    const allVisualsSaved = shots.length > 0 && savedVisualsMatching === shots.length;
+    const hasMismatchedSaved = savedVisualsAny > 0 && savedVisualsMatching === 0;
+    const savedPct = shots.length > 0 ? Math.round((savedVisualsMatching / shots.length) * 100) : 0;
 
     async function searchOpenAssets() {
         if (!assetQuery.trim()) return;
@@ -280,6 +319,21 @@ export function ProductionPanel({
                                             <option value="default">Tone: Minimal</option>
                                         </select>
                                     </div>
+                                    {ttsPlugins.length > 0 && (
+                                        <select
+                                            aria-label="Voice / TTS plugin"
+                                            value={ttsPluginId}
+                                            onChange={(e) => setTtsPluginId(e.target.value)}
+                                            className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-[12px] sm:w-auto sm:py-1.5"
+                                        >
+                                            {ttsPlugins.map((p) => (
+                                                <option key={p.id} value={p.id}>
+                                                    Voice: {p.name}
+                                                </option>
+                                            ))}
+                                            <option value="builtin">Voice: Built-in Edge TTS</option>
+                                        </select>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={() =>
@@ -287,6 +341,8 @@ export function ProductionPanel({
                                                 `/video-projects/${project.id}/render`,
                                                 {
                                                     plugin_id: renderPluginId || renderPlugins[0]?.id || null,
+                                                    tts_plugin_id: ttsPlugins.length > 0 ? ttsPluginId : null,
+                                                    provider_config_id: selectedProviderId || null,
                                                     format: renderFormat,
                                                     tone: renderTone,
                                                     regenerate_visuals: false,
@@ -297,9 +353,13 @@ export function ProductionPanel({
                                         className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-forest px-3.5 py-2 text-[12px] font-semibold text-white hover:bg-forest-dark sm:min-h-0 sm:w-auto sm:py-1.5"
                                     >
                                         <Film className="size-3.5" />
-                                        {project.output_path ? 'Re-render MP4' : 'Render Draft MP4'}
+                                        {isResumable
+                                            ? `Continue Render (${savedVisualsMatching}/${shots.length} saved)`
+                                            : project.output_path
+                                              ? 'Re-render MP4'
+                                              : 'Render Draft MP4'}
                                     </button>
-                                    {project.output_path && (
+                                    {(project.output_path || savedVisualsAny > 0) && (
                                         <button
                                             type="button"
                                             title="Ask the AI Visual Art Director to draw brand-new custom characters, props, and diagrams for every scene"
@@ -308,6 +368,8 @@ export function ProductionPanel({
                                                     `/video-projects/${project.id}/render`,
                                                     {
                                                         plugin_id: renderPluginId || renderPlugins[0]?.id || null,
+                                                        tts_plugin_id: ttsPlugins.length > 0 ? ttsPluginId : null,
+                                                        provider_config_id: selectedProviderId || null,
                                                         format: renderFormat,
                                                         tone: renderTone,
                                                         regenerate_visuals: true,
@@ -327,6 +389,57 @@ export function ProductionPanel({
                                     render MP4 videos directly from shot plans.
                                 </p>
                             )}
+                        </div>
+                    )}
+
+                    {isResumable && (
+                        <div className="space-y-1.5 rounded-lg border border-forest/25 bg-soft-forest/60 px-3 py-2 text-[12px] text-forest-dark">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-semibold">
+                                    Saved AI scene art checkpoint:{' '}
+                                    <span className="font-mono tabular-nums">
+                                        {savedVisualsMatching} / {shots.length}
+                                    </span>{' '}
+                                    scenes ready
+                                </span>
+                                <span className="font-mono text-[11px] tabular-nums">{savedPct}%</span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-forest/15">
+                                <div
+                                    className="h-full rounded-full bg-forest transition-all duration-300"
+                                    style={{ width: `${savedPct}%` }}
+                                />
+                            </div>
+                            <p className="text-[11px] opacity-90">
+                                Progress is saved automatically after every batch. Click{' '}
+                                <strong>Continue Render</strong> later (or switch AI provider) to resume from Scene{' '}
+                                {nextPendingScene} without regenerating completed scenes.
+                            </p>
+                        </div>
+                    )}
+
+                    {allVisualsSaved && !project.output_path && (
+                        <div className="rounded-lg border border-forest/25 bg-soft-forest/60 px-3 py-2 text-[12px] text-forest-dark">
+                            All{' '}
+                            <span className="font-mono font-semibold tabular-nums">
+                                {savedVisualsMatching} / {shots.length}
+                            </span>{' '}
+                            AI scenes are saved. Click <strong>Render Draft MP4</strong> to finish rendering the video
+                            without using additional AI quota.
+                        </div>
+                    )}
+
+                    {hasMismatchedSaved && firstSavedVisual && (
+                        <div className="rounded-lg border border-amber/30 bg-amber/10 px-3 py-2 text-[11px] text-ink-secondary">
+                            <span className="font-semibold text-ink">
+                                {savedVisualsAny} / {shots.length} AI scenes saved
+                            </span>{' '}
+                            for{' '}
+                            <span className="font-mono">
+                                {firstSavedVisual.visual_format} · {firstSavedVisual.visual_tone}
+                            </span>
+                            . Switch back to those settings to resume from your saved checkpoint, or click Render to
+                            generate fresh art for the new selection.
                         </div>
                     )}
 

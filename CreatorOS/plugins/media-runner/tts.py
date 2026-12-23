@@ -1,15 +1,128 @@
 #!/usr/bin/env python3
-"""Generate neural TTS audio + word-level timing metadata via edge-tts.
+"""Generate neural TTS audio + word-level timing metadata via ElevenLabs or edge-tts.
 
 Usage:
   tts.py --text "..." --voice "en-US-ChristopherNeural" --rate "+0%" --pitch "+0Hz" --out-audio out.mp3 --out-words out.json
+  ELEVENLABS_API_KEY=... tts.py --provider elevenlabs --text "..." --voice "JBFqnCBsd6RMkjVDRZzb" --model-id "eleven_multilingual_v2" --out-audio out.mp3 --out-words out.json
 """
 import argparse
 import asyncio
+import base64
 import json
 import os
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+def alignment_to_words(alignment: dict):
+    if not isinstance(alignment, dict):
+        return []
+    chars = alignment.get("characters") or []
+    starts = alignment.get("character_start_times_seconds") or []
+    ends = alignment.get("character_end_times_seconds") or []
+    n = min(len(chars), len(starts), len(ends))
+    if n == 0:
+        return []
+
+    words = []
+    buf = []
+    word_start = None
+    word_end = None
+
+    for i in range(n):
+        ch = str(chars[i])
+        st = float(starts[i])
+        en = float(ends[i])
+        if ch.isspace():
+            if buf:
+                words.append({
+                    "text": "".join(buf),
+                    "start": round(word_start, 4),
+                    "end": round(max(word_end, word_start + 0.08), 4),
+                })
+                buf = []
+                word_start = None
+                word_end = None
+        else:
+            if word_start is None:
+                word_start = st
+            word_end = en
+            buf.append(ch)
+
+    if buf and word_start is not None:
+        words.append({
+            "text": "".join(buf),
+            "start": round(word_start, 4),
+            "end": round(max(word_end, word_start + 0.08), 4),
+        })
+    return words
+
+
+def synthesize_elevenlabs(
+    text: str,
+    voice_id: str,
+    model_id: str,
+    base_url: str,
+    api_key: str,
+    out_audio: str,
+    stability=None,
+    similarity_boost=None,
+):
+    clean_base = (base_url or "https://api.elevenlabs.io").rstrip("/")
+    safe_voice = urllib.parse.quote(voice_id.strip(), safe="")
+    url = f"{clean_base}/v1/text-to-speech/{safe_voice}/with-timestamps?output_format=mp3_44100_128"
+
+    payload = {
+        "text": text,
+        "model_id": model_id or "eleven_multilingual_v2",
+    }
+    voice_settings = {}
+    if stability is not None:
+        voice_settings["stability"] = stability
+    if similarity_boost is not None:
+        voice_settings["similarity_boost"] = similarity_boost
+    if voice_settings:
+        payload["voice_settings"] = voice_settings
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "xi-api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="ignore")[:300]
+        except Exception:
+            pass
+        raise RuntimeError(f"ElevenLabs HTTP {exc.code}: {body}") from None
+
+    data = json.loads(raw)
+    audio_b64 = data.get("audio_base64") or ""
+    if not audio_b64:
+        raise RuntimeError("ElevenLabs response missing audio_base64")
+
+    audio_bytes = base64.b64decode(audio_b64)
+    if len(audio_bytes) < 256:
+        raise RuntimeError("ElevenLabs returned empty audio")
+
+    with open(out_audio, "wb") as f:
+        f.write(audio_bytes)
+
+    alignment = data.get("normalized_alignment") or data.get("alignment") or {}
+    return alignment_to_words(alignment)
 
 
 async def synthesize_edge(text: str, voice: str, rate: str, pitch: str, out_audio: str):
@@ -103,10 +216,16 @@ def estimate_word_timings(text: str, total_dur: float):
 
 async def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--provider", default="edge-tts")
     parser.add_argument("--text", required=True)
     parser.add_argument("--voice", default="en-US-ChristopherNeural")
+    parser.add_argument("--fallback-voice", default="en-US-ChristopherNeural")
     parser.add_argument("--rate", default="+0%")
     parser.add_argument("--pitch", default="+0Hz")
+    parser.add_argument("--base-url", default="https://api.elevenlabs.io")
+    parser.add_argument("--model-id", default="eleven_multilingual_v2")
+    parser.add_argument("--stability", type=float, default=None)
+    parser.add_argument("--similarity-boost", type=float, default=None)
     parser.add_argument("--out-audio", required=True)
     parser.add_argument("--out-words", required=True)
     args = parser.parse_args()
@@ -116,23 +235,60 @@ async def main():
         raise ValueError("TTS text cannot be empty")
 
     engine = "edge-tts"
+    used_voice = args.voice
     words = []
     last_err = None
 
-    for attempt in range(2):
-        try:
-            words = await synthesize_edge(text, args.voice, args.rate, args.pitch, args.out_audio)
-            last_err = None
-            break
-        except Exception as exc:
-            last_err = exc
-            if attempt == 0:
-                await asyncio.sleep(0.8)
+    if args.provider == "elevenlabs":
+        api_key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
+        if not api_key:
+            last_err = RuntimeError("ELEVENLABS_API_KEY env var not set")
+        else:
+            for attempt in range(2):
+                try:
+                    words = await asyncio.to_thread(
+                        synthesize_elevenlabs,
+                        text,
+                        args.voice,
+                        args.model_id,
+                        args.base_url,
+                        api_key,
+                        args.out_audio,
+                        args.stability,
+                        args.similarity_boost,
+                    )
+                    engine = "elevenlabs"
+                    used_voice = args.voice
+                    last_err = None
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    if attempt == 0:
+                        await asyncio.sleep(1.0)
 
-    if last_err is not None:
-        engine = "espeak-ng-fallback"
-        synthesize_espeak_fallback(text, args.out_audio)
-        sys.stderr.write(f"[tts] edge-tts failed ({last_err}); used espeak-ng fallback\n")
+        if last_err is not None:
+            sys.stderr.write(f"[tts] elevenlabs failed ({last_err}); falling back to edge-tts\n")
+
+    if engine != "elevenlabs":
+        edge_voice = args.fallback_voice if args.provider == "elevenlabs" else args.voice
+        used_voice = edge_voice
+        last_err = None
+        for attempt in range(2):
+            try:
+                words = await synthesize_edge(text, edge_voice, args.rate, args.pitch, args.out_audio)
+                engine = "edge-tts"
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                if attempt == 0:
+                    await asyncio.sleep(0.8)
+
+        if last_err is not None:
+            engine = "espeak-ng-fallback"
+            used_voice = "espeak-ng:en-us"
+            synthesize_espeak_fallback(text, args.out_audio)
+            sys.stderr.write(f"[tts] edge-tts failed ({last_err}); used espeak-ng fallback\n")
 
     dur = probe_duration(args.out_audio)
     if not words:
@@ -140,7 +296,7 @@ async def main():
 
     payload = {
         "engine": engine,
-        "voice": args.voice if engine == "edge-tts" else "espeak-ng:en-us",
+        "voice": used_voice,
         "duration": round(dur, 4),
         "words": words,
     }
