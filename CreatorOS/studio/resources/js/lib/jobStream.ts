@@ -1,7 +1,11 @@
 import type { CreatorJob } from '../types/creatoros';
+import { formatJobCompletionMessage } from './labels';
 
 export interface JobCompletionNotice {
     id: string;
+    jobType: string;
+    entityType: string;
+    entityId: string;
     status: 'succeeded' | 'failed' | 'cancelled';
     message: string;
     openProviders: boolean;
@@ -138,26 +142,35 @@ function openStream(jobId: string): void {
                 currentJob = null;
                 elapsedSec = 0;
 
+                const message = formatJobCompletionMessage(job);
                 if (job.status === 'succeeded') {
                     completion = {
                         id: job.id,
+                        jobType: job.job_type,
+                        entityType: job.entity_type,
+                        entityId: job.entity_id,
                         status: 'succeeded',
-                        message: 'AI job completed.',
+                        message,
                         openProviders: false,
                     };
                 } else if (job.status === 'failed') {
-                    const errMsg = job.error_message || 'AI job failed.';
                     completion = {
                         id: job.id,
+                        jobType: job.job_type,
+                        entityType: job.entity_type,
+                        entityId: job.entity_id,
                         status: 'failed',
-                        message: errMsg,
-                        openProviders: /quota|rate limit|api key|provider|ai keys/i.test(errMsg),
+                        message,
+                        openProviders: /quota|rate limit|api key|provider|ai keys/i.test(message),
                     };
                 } else {
                     completion = {
                         id: job.id,
+                        jobType: job.job_type,
+                        entityType: job.entity_type,
+                        entityId: job.entity_id,
                         status: 'cancelled',
-                        message: 'AI job cancelled.',
+                        message,
                         openProviders: false,
                     };
                 }

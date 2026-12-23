@@ -8,13 +8,16 @@ import {
     subscribeJobStream,
     syncWatchedJob,
 } from '../lib/jobStream';
+import { formatJobType, formatRoleLabel } from '../lib/labels';
 import type { SharedPageProps } from '../types/creatoros';
+
+export type LocalToastValue = string | { message: string; isError?: boolean } | null;
 
 interface StudioLayoutProps {
     children: ReactNode;
     activeNav?: 'studio' | 'providers' | 'channels' | 'plugins' | 'ops' | 'account';
     toastAction?: { label: string; onClick: () => void } | null;
-    localToast?: string | null;
+    localToast?: LocalToastValue;
     onClearLocalToast?: () => void;
 }
 
@@ -43,7 +46,9 @@ export default function StudioLayout({
     const flashStatus = typeof page.flash?.status === 'string' ? page.flash.status : null;
     const flashError = typeof page.flash?.error === 'string' ? page.flash.error : null;
     const flashJobId = typeof page.flash?.active_job_id === 'string' ? page.flash.active_job_id : null;
-    const currentActiveJob = page.props.active_jobs?.[0] ?? null;
+    const activeJobs = page.props.active_jobs ?? [];
+    const currentActiveJob = activeJobs[0] ?? null;
+    const extraQueuedCount = Math.max(0, activeJobs.length - 1);
     const watchedJobId = flashJobId ?? currentActiveJob?.id ?? null;
 
     const jobStream = useSyncExternalStore(subscribeJobStream, getJobStreamSnapshot, getJobStreamSnapshot);
@@ -51,9 +56,12 @@ export default function StudioLayout({
     const elapsedSec = jobStream.elapsedSec;
 
     const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
-    const [jobToast, setJobToast] = useState<{ message: string; isError: boolean; openProviders: boolean } | null>(
-        null,
-    );
+    const [jobToast, setJobToast] = useState<{
+        message: string;
+        isError: boolean;
+        openProviders: boolean;
+        topicHref: string | null;
+    } | null>(null);
     const [dismissedFlash, setDismissedFlash] = useState<string | null>(null);
 
     useEffect(() => {
@@ -67,10 +75,17 @@ export default function StudioLayout({
     useEffect(() => {
         const notice = jobStream.completion;
         if (!notice) return;
+        const topicHref =
+            activeNav !== 'studio'
+                ? notice.entityType === 'topic' && notice.entityId
+                    ? `/?topic=${encodeURIComponent(notice.entityId)}`
+                    : '/'
+                : null;
         setJobToast({
             message: notice.message,
             isError: notice.status === 'failed',
             openProviders: notice.openProviders,
+            topicHref,
         });
         clearJobCompletion(notice.id);
         if (activeNav === 'studio') {
@@ -82,11 +97,20 @@ export default function StudioLayout({
         }
     }, [jobStream.completion, activeNav]);
 
+    const normalizedLocalToast =
+        typeof localToast === 'string' ? { message: localToast, isError: false } : (localToast ?? null);
+
     const activeFlash = flashError ?? flashStatus;
-    const isErrorToast =
-        !localToast && (jobToast ? jobToast.isError : Boolean(flashError && flashError !== dismissedFlash));
+    const isErrorToast = normalizedLocalToast
+        ? Boolean(normalizedLocalToast.isError)
+        : jobToast
+          ? jobToast.isError
+          : Boolean(flashError && flashError !== dismissedFlash);
     const visibleMessage =
-        localToast ?? jobToast?.message ?? (activeFlash && activeFlash !== dismissedFlash ? activeFlash : null);
+        normalizedLocalToast?.message ??
+        jobToast?.message ??
+        (activeFlash && activeFlash !== dismissedFlash ? activeFlash : null);
+
     const effectiveAction =
         toastAction ??
         (jobToast?.openProviders
@@ -97,15 +121,24 @@ export default function StudioLayout({
                       router.visit('/providers');
                   },
               }
-            : isErrorToast && visibleMessage && /ai keys|provider|api key|model|web research/i.test(visibleMessage)
+            : jobToast?.topicHref && !jobToast.isError
               ? {
-                    label: 'Open AI Keys',
+                    label: 'Open Workbench',
                     onClick: () => {
-                        setDismissedFlash(activeFlash);
-                        router.visit('/providers');
+                        const target = jobToast.topicHref!;
+                        setJobToast(null);
+                        router.visit(target);
                     },
                 }
-              : null);
+              : isErrorToast && visibleMessage && /ai keys|provider|api key|model|web research/i.test(visibleMessage)
+                ? {
+                      label: 'Open AI Keys',
+                      onClick: () => {
+                          setDismissedFlash(activeFlash);
+                          router.visit('/providers');
+                      },
+                  }
+                : null);
 
     useEffect(() => {
         if (activeFlash && activeFlash !== dismissedFlash) {
@@ -117,7 +150,7 @@ export default function StudioLayout({
         if (!visibleMessage) return;
         const duration = effectiveAction || isErrorToast ? 12000 : 5500;
         const timer = window.setTimeout(() => {
-            if (localToast && onClearLocalToast) {
+            if (normalizedLocalToast && onClearLocalToast) {
                 onClearLocalToast();
             } else if (jobToast) {
                 setJobToast(null);
@@ -126,7 +159,7 @@ export default function StudioLayout({
             }
         }, duration);
         return () => window.clearTimeout(timer);
-    }, [visibleMessage, effectiveAction, isErrorToast, localToast, jobToast, activeFlash, onClearLocalToast]);
+    }, [visibleMessage, effectiveAction, isErrorToast, normalizedLocalToast, jobToast, activeFlash, onClearLocalToast]);
 
     const navLink = (href: string, key: StudioLayoutProps['activeNav'], label: string, icon: ReactNode) => {
         const isActive = activeNav === key;
@@ -134,10 +167,11 @@ export default function StudioLayout({
             <Link
                 href={href}
                 prefetch
-                className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors sm:px-3 ${
+                aria-current={isActive ? 'page' : undefined}
+                className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[13px] font-medium transition-colors sm:px-3 max-sm:min-h-10 ${
                     isActive
-                        ? 'bg-surface-muted text-ink ring-1 ring-line-strong'
-                        : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink'
+                        ? 'border-forest/25 bg-soft-forest font-semibold text-forest-dark'
+                        : 'border-transparent text-ink-secondary hover:bg-surface-subtle hover:text-ink'
                 }`}
             >
                 {icon}
@@ -148,42 +182,56 @@ export default function StudioLayout({
 
     return (
         <div className="min-h-screen bg-canvas text-ink">
-            <header className="sticky top-0 z-30 border-b border-line bg-surface/95 backdrop-blur-xs">
-                <div className="mx-auto flex min-h-[56px] max-w-[1720px] items-center justify-between gap-2 px-3 py-1.5 sm:gap-3 sm:px-5 lg:px-6">
-                    <div className="flex min-w-0 items-center gap-3 lg:gap-4">
-                        <Link
-                            href="/"
-                            className="inline-flex shrink-0 items-center gap-2 text-[15px] font-bold tracking-tight text-ink sm:text-[16px]"
-                        >
-                            <img
-                                src="/logo.png"
-                                alt=""
-                                aria-hidden="true"
-                                className="size-7 object-contain sm:size-8"
-                            />
-                            <span>
-                                Creator<span className="font-normal text-muted">OS</span>
-                            </span>
-                        </Link>
+            <a
+                href="#main-content"
+                className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-forest focus:px-3.5 focus:py-2 focus:text-[13px] focus:font-semibold focus:text-white focus:shadow-lg"
+            >
+                Skip to main content
+            </a>
 
-                        {user && (
-                            <nav className="hidden items-center gap-1 lg:flex" aria-label="Primary">
-                                {navLink('/', 'studio', 'Workbench', <Sparkles className="size-3.5" />)}
-                                {navLink('/providers', 'providers', 'AI Keys', <KeyRound className="size-3.5" />)}
-                                {navLink('/channels', 'channels', 'Channels', <Layers className="size-3.5" />)}
-                                {navLink('/plugins', 'plugins', 'Plugins', <Puzzle className="size-3.5" />)}
-                                {navLink('/ops', 'ops', 'Ops & Admin', <Activity className="size-3.5" />)}
-                            </nav>
-                        )}
-                    </div>
+            <header className="sticky top-0 z-30 border-b border-line bg-surface/95 backdrop-blur-xs">
+                <div className="mx-auto flex max-w-[1720px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5 lg:flex-nowrap lg:gap-4 lg:px-6">
+                    <Link
+                        href="/"
+                        className="inline-flex shrink-0 items-center gap-2 text-[15px] font-bold tracking-tight text-ink sm:text-[16px]"
+                    >
+                        <img src="/logo.png" alt="" aria-hidden="true" className="size-7 object-contain sm:size-8" />
+                        <span>
+                            Creator<span className="font-normal text-muted">OS</span>
+                        </span>
+                    </Link>
 
                     {user && (
-                        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                        <nav
+                            aria-label="Workspace navigation"
+                            className="slim-scroll order-3 flex w-full items-center gap-1 overflow-x-auto border-t border-line pt-2 lg:order-2 lg:w-auto lg:flex-1 lg:border-t-0 lg:pt-0"
+                        >
+                            <div className="flex items-center gap-1">
+                                {navLink('/', 'studio', 'Workbench', <Sparkles className="size-3.5" />)}
+                                {navLink('/channels', 'channels', 'Channels', <Layers className="size-3.5" />)}
+                            </div>
+
+                            <span aria-hidden="true" className="mx-1.5 h-5 w-px shrink-0 bg-line" />
+
+                            <div className="flex items-center gap-1">
+                                <span className="hidden pr-1 text-[11px] font-medium text-muted xl:inline">
+                                    Settings:
+                                </span>
+                                {navLink('/providers', 'providers', 'AI Keys', <KeyRound className="size-3.5" />)}
+                                {navLink('/plugins', 'plugins', 'Plugins', <Puzzle className="size-3.5" />)}
+                                {navLink('/ops', 'ops', 'Ops & Admin', <Activity className="size-3.5" />)}
+                            </div>
+                        </nav>
+                    )}
+
+                    {user && (
+                        <div className="order-2 flex shrink-0 items-center gap-1.5 sm:gap-2 lg:order-3">
                             <Link
                                 href="/account"
-                                className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[12px] transition-colors sm:gap-2 sm:px-2.5 ${
+                                aria-current={activeNav === 'account' ? 'page' : undefined}
+                                className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[12px] transition-colors sm:gap-2 sm:px-2.5 max-sm:min-h-10 ${
                                     activeNav === 'account'
-                                        ? 'border-forest bg-soft-forest text-forest-dark'
+                                        ? 'border-forest/30 bg-soft-forest text-forest-dark'
                                         : 'border-line bg-surface-subtle text-ink-secondary hover:border-line-strong hover:text-ink'
                                 }`}
                                 title="Account & password settings"
@@ -192,8 +240,8 @@ export default function StudioLayout({
                                 <span className="hidden max-w-[160px] truncate font-medium text-ink sm:inline md:max-w-[200px]">
                                     {user.email}
                                 </span>
-                                <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted">
-                                    {user.role}
+                                <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-secondary">
+                                    {formatRoleLabel(user.role)}
                                 </span>
                             </Link>
 
@@ -202,7 +250,7 @@ export default function StudioLayout({
                                 method="post"
                                 as="button"
                                 aria-label="Sign out"
-                                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-transparent px-2 py-1.5 text-[13px] font-medium text-muted transition-colors hover:border-line hover:bg-surface-subtle hover:text-ink sm:px-2.5"
+                                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-transparent px-2 py-1.5 text-[13px] font-medium text-muted transition-colors hover:border-line hover:bg-surface-subtle hover:text-ink sm:px-2.5 max-sm:min-h-10 max-sm:min-w-10 max-sm:justify-center"
                             >
                                 <LogOut className="size-3.5" />
                                 <span className="hidden sm:inline">Sign out</span>
@@ -210,22 +258,9 @@ export default function StudioLayout({
                         </div>
                     )}
                 </div>
-
-                {user && (
-                    <nav
-                        className="slim-scroll flex items-center gap-1 overflow-x-auto border-t border-line px-3 py-1.5 sm:px-5 lg:hidden"
-                        aria-label="Mobile"
-                    >
-                        {navLink('/', 'studio', 'Workbench', <Sparkles className="size-3.5" />)}
-                        {navLink('/providers', 'providers', 'AI Keys', <KeyRound className="size-3.5" />)}
-                        {navLink('/channels', 'channels', 'Channels', <Layers className="size-3.5" />)}
-                        {navLink('/plugins', 'plugins', 'Plugins', <Puzzle className="size-3.5" />)}
-                        {navLink('/ops', 'ops', 'Ops & Admin', <Activity className="size-3.5" />)}
-                    </nav>
-                )}
             </header>
 
-            <main className="mx-auto max-w-[1720px] px-3 py-4 sm:px-5 lg:px-6 lg:py-5">
+            <main id="main-content" className="mx-auto max-w-[1720px] px-3 py-4 sm:px-5 lg:px-6 lg:py-5">
                 {streamedJob && (
                     <div
                         role="status"
@@ -237,36 +272,38 @@ export default function StudioLayout({
                             <span>
                                 {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
                                     ? 'Cancelling'
-                                    : 'Running'}{' '}
-                                <code className="font-mono font-semibold">{streamedJob.job_type}</code>
-                                {streamedJob.provider_name ? ` via ${streamedJob.provider_name}` : ''} ·{' '}
-                                <span className="font-mono">
-                                    {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
-                                        ? 'cancelling'
-                                        : streamedJob.status}
-                                </span>
+                                    : streamedJob.status === 'queued'
+                                      ? 'Queued:'
+                                      : 'Running:'}{' '}
+                                <strong className="font-semibold">{formatJobType(streamedJob.job_type)}</strong>
+                                {streamedJob.provider_name ? ` (${streamedJob.provider_name})` : ''}
                                 {streamedJob.attempts > 0 && streamedJob.max_attempts > 1 && (
-                                    <span className="ml-1.5 font-mono text-[11px] opacity-80">
+                                    <span className="ml-1.5 font-mono text-[11px] text-indigo/85">
                                         attempt {streamedJob.attempts}/{streamedJob.max_attempts}
                                     </span>
                                 )}
                             </span>
                             {typeof streamedJob.payload?._progress === 'string' &&
                                 streamedJob.payload._progress.trim() !== '' && (
-                                    <span className="rounded bg-white/70 px-2 py-0.5 text-[12px] font-medium">
+                                    <span className="rounded bg-white/80 px-2 py-0.5 text-[12px] font-medium">
                                         {streamedJob.payload._progress}
                                     </span>
                                 )}
-                            <span className="rounded bg-white/70 px-2 py-0.5 font-mono text-[11px] tabular-nums">
+                            <span className="rounded bg-white/80 px-2 py-0.5 font-mono text-[11px] tabular-nums">
                                 {formatElapsedDuration(elapsedSec)}
                             </span>
+                            {extraQueuedCount > 0 && (
+                                <Link
+                                    href="/ops"
+                                    className="rounded-full border border-indigo/25 bg-white/80 px-2.5 py-0.5 text-[11px] font-semibold text-indigo hover:bg-white"
+                                >
+                                    +{extraQueuedCount} more in queue
+                                </Link>
+                            )}
                             {streamedJob.status === 'queued' &&
                                 streamedJob.attempts > 0 &&
                                 streamedJob.error_message && (
-                                    <span
-                                        className="max-w-md truncate text-[11px] opacity-85"
-                                        title={streamedJob.error_message}
-                                    >
+                                    <span className="max-w-md truncate text-[12px]" title={streamedJob.error_message}>
                                         Retrying after: {streamedJob.error_message}
                                     </span>
                                 )}
@@ -286,7 +323,7 @@ export default function StudioLayout({
                                         },
                                     );
                                 }}
-                                className="rounded-lg border border-indigo/30 bg-white px-3 py-1.5 text-[12px] font-semibold text-indigo hover:bg-indigo hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                                className="min-h-9 rounded-lg border border-indigo/30 bg-white px-3 py-1.5 text-[12px] font-semibold text-indigo hover:bg-indigo hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
                             >
                                 {streamedJob.cancel_requested || cancellingJobId === streamedJob.id
                                     ? 'Cancelling…'
@@ -302,8 +339,8 @@ export default function StudioLayout({
             {visibleMessage && (
                 <div
                     role={isErrorToast ? 'alert' : 'status'}
-                    aria-live="polite"
-                    className={`fixed right-5 bottom-5 z-50 flex max-w-md items-center gap-3 rounded-xl border px-4 py-3 text-[13px] text-white shadow-lg ${
+                    aria-live={isErrorToast ? 'assertive' : 'polite'}
+                    className={`fixed inset-x-4 bottom-4 z-50 flex items-center gap-3 rounded-xl border px-4 py-3 text-[13px] text-white shadow-lg sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-md ${
                         isErrorToast ? 'border-crimson/50 bg-crimson' : 'border-ink/15 bg-ink'
                     }`}
                 >
@@ -312,7 +349,7 @@ export default function StudioLayout({
                         <button
                             type="button"
                             onClick={effectiveAction.onClick}
-                            className="rounded-md bg-white/15 px-2.5 py-1 text-[12px] font-semibold text-white hover:bg-white/25"
+                            className="shrink-0 rounded-md bg-white/15 px-2.5 py-1.5 text-[12px] font-semibold text-white hover:bg-white/25"
                         >
                             {effectiveAction.label}
                         </button>
@@ -321,7 +358,7 @@ export default function StudioLayout({
                         type="button"
                         aria-label="Dismiss notification"
                         onClick={() => {
-                            if (localToast && onClearLocalToast) {
+                            if (normalizedLocalToast && onClearLocalToast) {
                                 onClearLocalToast();
                             } else if (jobToast) {
                                 setJobToast(null);
@@ -329,7 +366,7 @@ export default function StudioLayout({
                                 setDismissedFlash(activeFlash);
                             }
                         }}
-                        className="rounded p-0.5 text-white/70 hover:text-white"
+                        className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-white/80 hover:bg-white/10 hover:text-white"
                     >
                         <X className="size-4" />
                     </button>

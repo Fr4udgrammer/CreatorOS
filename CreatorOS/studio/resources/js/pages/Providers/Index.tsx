@@ -8,6 +8,7 @@ import {
     Gauge,
     KeyRound,
     Loader2,
+    Pencil,
     Power,
     PowerOff,
     RefreshCw,
@@ -16,9 +17,14 @@ import {
     Trash2,
     Zap,
 } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
-import StudioLayout from '../../layouts/StudioLayout';
+import { type FormEvent, useRef, useState } from 'react';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
+import { StatusChip } from '../../components/StatusChip';
+import StudioLayout, { type LocalToastValue } from '../../layouts/StudioLayout';
 import { csrfHeaders } from '../../lib/csrf';
+import { formatRelativeTime } from '../../lib/labels';
+import { useActionPending } from '../../lib/useActionPending';
 import type {
     ProviderCatalogMeta,
     ProviderKind,
@@ -39,17 +45,6 @@ function formatCompactNumber(value: number): string {
     if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
     if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
     return String(value);
-}
-
-function formatRelativeTime(iso: string | null): string {
-    if (!iso) return 'Never used';
-    const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-    if (diffSec < 60) return `${diffSec}s ago`;
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin}m ago`;
-    const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr}h ago`;
-    return `${Math.floor(diffHr / 24)}d ago`;
 }
 
 function usageBarColor(pct: number): string {
@@ -119,6 +114,7 @@ export default function ProvidersIndex({
 }: Props) {
     const user = usePage<SharedPageProps>().props.auth.user;
     const canEdit = user?.role === 'admin' || user?.role === 'editor';
+    const { isPending, track } = useActionPending();
 
     const [editingId, setEditingId] = useState<string | null>(null);
     const [activePreset, setActivePreset] = useState<string | null>(null);
@@ -129,7 +125,11 @@ export default function ProvidersIndex({
     const [testingId, setTestingId] = useState<string | null>(null);
     const [togglingId, setTogglingId] = useState<string | null>(null);
     const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
-    const [localToast, setLocalToast] = useState<string | null>(null);
+    const [localToast, setLocalToast] = useState<LocalToastValue>(null);
+    const [deleteTarget, setDeleteTarget] = useState<PublicAIProvider | null>(null);
+
+    const formRef = useRef<HTMLElement | null>(null);
+    const nameInputRef = useRef<HTMLInputElement | null>(null);
 
     const form = useForm<{
         provider: ProviderKind;
@@ -178,6 +178,7 @@ export default function ProvidersIndex({
         setActivePreset(null);
         setLiveModels([]);
         setModelsError(null);
+        form.clearErrors();
         form.setData({
             provider: p.provider,
             display_name: p.display_name,
@@ -187,6 +188,10 @@ export default function ProvidersIndex({
             is_default: p.is_default,
             daily_request_limit: p.daily_request_limit ?? null,
             daily_token_limit: p.daily_token_limit ?? null,
+        });
+        window.requestAnimationFrame(() => {
+            formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            nameInputRef.current?.focus();
         });
     }
 
@@ -199,14 +204,17 @@ export default function ProvidersIndex({
             {
                 preserveScroll: true,
                 onSuccess: () => {
-                    setLocalToast(
-                        nextActive
+                    setLocalToast({
+                        message: nextActive
                             ? `Enabled ${p.display_name}.`
                             : `Disabled ${p.display_name}. Jobs will skip this key.`,
-                    );
+                    });
                 },
                 onError: () => {
-                    setLocalToast(`Could not ${nextActive ? 'enable' : 'disable'} ${p.display_name}.`);
+                    setLocalToast({
+                        message: `Could not ${nextActive ? 'enable' : 'disable'} ${p.display_name}.`,
+                        isError: true,
+                    });
                 },
                 onFinish: () => setTogglingId(null),
             },
@@ -264,36 +272,48 @@ export default function ProvidersIndex({
             form.patch(`/providers/${editingId}`, {
                 preserveScroll: true,
                 onSuccess: () => {
-                    setLocalToast('AI provider updated.');
+                    setLocalToast({ message: 'AI provider updated.' });
                     resetForm();
                 },
                 onError: (errors) => {
                     const message = Object.values(errors).filter(Boolean).join(' ');
-                    setLocalToast(message || 'Could not update the AI provider.');
+                    setLocalToast({ message: message || 'Could not update the AI provider.', isError: true });
                 },
                 onHttpException: (response) => {
-                    setLocalToast(`Could not update the AI provider (HTTP ${response.status}).`);
+                    setLocalToast({
+                        message: `Could not update the AI provider (HTTP ${response.status}).`,
+                        isError: true,
+                    });
                 },
                 onNetworkError: () => {
-                    setLocalToast('Could not reach the server to update the AI provider.');
+                    setLocalToast({
+                        message: 'Could not reach the server to update the AI provider.',
+                        isError: true,
+                    });
                 },
             });
         } else {
             form.post('/providers', {
                 preserveScroll: true,
                 onSuccess: () => {
-                    setLocalToast('AI provider saved.');
+                    setLocalToast({ message: 'AI provider saved.' });
                     resetForm();
                 },
                 onError: (errors) => {
                     const message = Object.values(errors).filter(Boolean).join(' ');
-                    setLocalToast(message || 'Could not save the AI provider.');
+                    setLocalToast({ message: message || 'Could not save the AI provider.', isError: true });
                 },
                 onHttpException: (response) => {
-                    setLocalToast(`Could not save the AI provider (HTTP ${response.status}).`);
+                    setLocalToast({
+                        message: `Could not save the AI provider (HTTP ${response.status}).`,
+                        isError: true,
+                    });
                 },
                 onNetworkError: () => {
-                    setLocalToast('Could not reach the server to save the AI provider.');
+                    setLocalToast({
+                        message: 'Could not reach the server to save the AI provider.',
+                        isError: true,
+                    });
                 },
             });
         }
@@ -323,7 +343,9 @@ export default function ProvidersIndex({
             if (list.length > 0 && !list.includes(form.data.model_name)) {
                 form.setData('model_name', list[0]);
             }
-            setLocalToast(`Loaded ${list.length} model(s) from ${currentMeta?.label ?? form.data.provider}.`);
+            setLocalToast({
+                message: `Loaded ${list.length} model(s) from ${currentMeta?.label ?? form.data.provider}.`,
+            });
         } catch (err) {
             setModelsError(err instanceof Error ? err.message : 'Network error loading models');
         } finally {
@@ -366,33 +388,28 @@ export default function ProvidersIndex({
 
     return (
         <StudioLayout activeNav="providers" localToast={localToast} onClearLocalToast={() => setLocalToast(null)}>
-            <Head title="AI Providers — CreatorOS" />
+            <Head title="AI Keys — CreatorOS" />
 
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                    <h1 className="text-[20px] font-bold tracking-tight">AI Providers &amp; Keys</h1>
+                    <h1 className="text-[20px] font-bold tracking-tight text-ink">AI Providers &amp; Keys</h1>
                     <p className="text-[13px] text-muted">
-                        API keys are AES-256 encrypted at rest via{' '}
-                        <code className="rounded bg-surface-muted px-1 py-0.5 font-mono text-[11px]">APP_KEY</code> and
-                        never returned in full.
+                        API keys are encrypted at rest and never exposed in full after saving.
                     </p>
                 </div>
                 {env_fallback_configured && (
                     <span className="inline-flex items-center gap-1.5 rounded-lg border border-forest/25 bg-soft-forest px-3 py-1.5 text-[12px] font-medium text-forest-dark">
                         <CheckCircle2 className="size-3.5" />
-                        Env fallback active ({env_fallback_model})
+                        Server fallback model active ({env_fallback_model})
                     </span>
                 )}
             </div>
 
             {usage_summary && (
-                <section
-                    aria-label="AI Usage Overview"
-                    className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4"
-                >
+                <section aria-label="AI Usage Overview" className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <div className="rounded-xl border border-line bg-surface px-4 py-3">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-muted">
-                            <span>Active Keys</span>
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-muted">
+                            <span>Active keys</span>
                             <Power className="size-3.5 text-forest" />
                         </div>
                         <div className="mt-1 flex items-baseline gap-2">
@@ -407,8 +424,8 @@ export default function ProvidersIndex({
                         </div>
                     </div>
                     <div className="rounded-xl border border-line bg-surface px-4 py-3">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-muted">
-                            <span>Requests Today</span>
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-muted">
+                            <span>Requests today</span>
                             <Activity className="size-3.5 text-forest" />
                         </div>
                         <div className="mt-1 flex items-baseline gap-2">
@@ -423,8 +440,8 @@ export default function ProvidersIndex({
                         </div>
                     </div>
                     <div className="rounded-xl border border-line bg-surface px-4 py-3">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-muted">
-                            <span>Tokens Today</span>
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-muted">
+                            <span>Tokens today</span>
                             <Gauge className="size-3.5 text-forest" />
                         </div>
                         <div className="mt-1 flex items-baseline gap-2">
@@ -435,17 +452,15 @@ export default function ProvidersIndex({
                         </div>
                     </div>
                     <div className="rounded-xl border border-line bg-surface px-4 py-3">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-muted">
-                            <span>30-Day Usage</span>
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-muted">
+                            <span>30-day usage</span>
                             <Sparkles className="size-3.5 text-forest" />
                         </div>
                         <div className="mt-1 flex items-baseline gap-2">
                             <span className="font-mono text-[20px] font-bold tabular-nums text-ink">
                                 {formatCompactNumber(usage_summary.tokens_30d)}
                             </span>
-                            <span className="text-[11px] text-muted">
-                                {usage_summary.requests_30d} runs
-                            </span>
+                            <span className="text-[11px] text-muted">{usage_summary.requests_30d} runs</span>
                         </div>
                     </div>
                 </section>
@@ -454,12 +469,9 @@ export default function ProvidersIndex({
             <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
                 <section className="space-y-3">
                     {providers.length === 0 ? (
-                        <div className="rounded-2xl border border-dashed border-line-strong bg-surface p-8 text-center text-muted">
-                            No database-stored AI providers configured yet. Add one on the right or configure{' '}
-                            <code className="rounded bg-surface-muted px-1 py-0.5 font-mono text-[11px]">
-                                OPENAI_API_KEY
-                            </code>{' '}
-                            in <code className="rounded bg-surface-muted px-1 py-0.5 font-mono text-[11px]">.env</code>.
+                        <div className="rounded-2xl border border-dashed border-line-strong bg-surface p-8 text-center text-[13px] text-muted">
+                            No AI providers configured yet. Add an OpenAI, Gemini, Anthropic, or local Ollama key on the
+                            right.
                         </div>
                     ) : (
                         providers.map((p) => {
@@ -474,13 +486,40 @@ export default function ProvidersIndex({
                                 p.daily_token_limit && usage
                                     ? Math.min(100, Math.round((usage.tokens_today / p.daily_token_limit) * 100))
                                     : null;
+
+                            const menuItems: OverflowMenuItem[] = [];
+                            if (!p.is_default && p.is_active) {
+                                menuItems.push({
+                                    label: 'Set as default',
+                                    icon: <Star className="size-3.5" />,
+                                    onClick: () =>
+                                        router.patch(
+                                            `/providers/${p.id}`,
+                                            { is_default: true },
+                                            { preserveScroll: true },
+                                        ),
+                                });
+                            }
+                            menuItems.push({
+                                label: p.is_active ? 'Disable key' : 'Enable key',
+                                icon: p.is_active ? <PowerOff className="size-3.5" /> : <Power className="size-3.5" />,
+                                disabled: togglingId === p.id,
+                                onClick: () => toggleProviderActive(p),
+                            });
+                            menuItems.push({
+                                label: 'Delete provider…',
+                                icon: <Trash2 className="size-3.5" />,
+                                tone: 'danger',
+                                onClick: () => setDeleteTarget(p),
+                            });
+
                             return (
                                 <article
                                     key={p.id}
                                     className={`rounded-2xl border p-5 transition ${
                                         p.is_active
                                             ? 'border-line bg-surface hover:border-line-strong'
-                                            : 'border-dashed border-line-strong bg-surface-subtle/60 opacity-80'
+                                            : 'border-dashed border-line-strong bg-surface-subtle/60 opacity-85'
                                     }`}
                                 >
                                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -490,40 +529,30 @@ export default function ProvidersIndex({
                                                     className={`size-4 ${p.is_active ? 'text-forest' : 'text-muted'}`}
                                                 />
                                                 <h2 className="text-[15px] font-bold text-ink">{p.display_name}</h2>
-                                                <span className="rounded bg-surface-muted px-2 py-0.5 font-mono text-[11px] text-ink-secondary">
-                                                    {meta?.label ?? p.provider}
-                                                </span>
-                                                <span
-                                                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                                                        p.supports_web_search
-                                                            ? 'bg-soft-forest text-forest-dark'
-                                                            : 'bg-surface-muted text-muted'
-                                                    }`}
-                                                >
-                                                    {p.supports_web_search ? 'Web research' : 'No web search'}
-                                                </span>
-                                                {p.is_default && (
-                                                    <span className="inline-flex items-center gap-1 rounded bg-soft-forest px-2 py-0.5 text-[11px] font-semibold text-forest-dark">
+                                                {p.is_default && p.is_active && (
+                                                    <span className="inline-flex items-center gap-1 rounded-md bg-soft-forest px-2 py-0.5 text-[11px] font-semibold text-forest-dark">
                                                         <Star className="size-3 fill-current" />
                                                         Default
                                                     </span>
                                                 )}
-                                                {!p.is_active && (
-                                                    <span className="rounded bg-soft-crimson px-2 py-0.5 text-[11px] font-semibold text-crimson">
-                                                        Disabled
-                                                    </span>
-                                                )}
-                                                {usage?.limit_reached && p.is_active && (
-                                                    <span className="inline-flex items-center gap-1 rounded bg-soft-amber px-2 py-0.5 text-[11px] font-semibold text-amber">
+                                                {!p.is_active ? (
+                                                    <StatusChip status="inactive" />
+                                                ) : usage?.limit_reached ? (
+                                                    <span className="inline-flex items-center gap-1 rounded-md bg-soft-amber px-2 py-0.5 text-[11px] font-semibold text-amber">
                                                         <AlertTriangle className="size-3" />
-                                                        Daily limit reached
+                                                        Limit reached
                                                     </span>
-                                                )}
+                                                ) : null}
                                             </div>
-                                            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[12px] text-muted">
-                                                <span>Model: {p.model_name}</span>
-                                                <span>Key: {p.key_hint || 'None'}</span>
-                                                {p.base_url && <span className="truncate">URL: {p.base_url}</span>}
+                                            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-muted">
+                                                <span className="font-medium text-ink-secondary">
+                                                    {meta?.label ?? p.provider}
+                                                </span>
+                                                <span className="font-mono">{p.model_name}</span>
+                                                <span>
+                                                    {p.supports_web_search ? 'Web search enabled' : 'No web search'}
+                                                </span>
+                                                <span className="font-mono">Key: {p.key_hint || 'None'}</span>
                                             </div>
 
                                             {usage && (
@@ -555,7 +584,10 @@ export default function ProvidersIndex({
                                                                 Avg: {usage.avg_latency_ms}ms
                                                             </span>
                                                         )}
-                                                        <span className="text-muted">
+                                                        <span
+                                                            className="text-muted"
+                                                            title={usage.last_used_at ?? undefined}
+                                                        >
                                                             Last: {formatRelativeTime(usage.last_used_at)}
                                                         </span>
                                                     </div>
@@ -564,7 +596,7 @@ export default function ProvidersIndex({
                                                         <div className="mt-2 grid gap-2 sm:grid-cols-2">
                                                             {reqPct !== null && (
                                                                 <div>
-                                                                    <div className="mb-1 flex items-center justify-between text-[10px] font-medium text-muted">
+                                                                    <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted">
                                                                         <span>Daily requests</span>
                                                                         <span className="font-mono tabular-nums">
                                                                             {reqPct}%
@@ -580,7 +612,7 @@ export default function ProvidersIndex({
                                                             )}
                                                             {tokPct !== null && (
                                                                 <div>
-                                                                    <div className="mb-1 flex items-center justify-between text-[10px] font-medium text-muted">
+                                                                    <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted">
                                                                         <span>Daily tokens</span>
                                                                         <span className="font-mono tabular-nums">
                                                                             {tokPct}%
@@ -598,21 +630,30 @@ export default function ProvidersIndex({
                                                     )}
 
                                                     {usage.quota_errors_today > 0 && (
-                                                        <p className="mt-2 flex items-center gap-1.5 text-[11px] font-medium text-crimson">
-                                                            <AlertTriangle className="size-3.5 shrink-0" />
-                                                            <span>
+                                                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-crimson/25 bg-soft-crimson px-2.5 py-1.5 text-[11px] font-medium text-crimson">
+                                                            <span className="flex items-center gap-1.5">
+                                                                <AlertTriangle className="size-3.5 shrink-0" />
                                                                 {usage.quota_errors_today} quota/rate-limit error
-                                                                {usage.quota_errors_today === 1 ? '' : 's'} today —
-                                                                consider disabling this key or switching default.
+                                                                {usage.quota_errors_today === 1 ? '' : 's'} today.
                                                             </span>
-                                                        </p>
+                                                            {canEdit && p.is_active && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={togglingId === p.id}
+                                                                    onClick={() => toggleProviderActive(p)}
+                                                                    className="rounded bg-white px-2 py-0.5 font-semibold text-crimson hover:bg-crimson hover:text-white"
+                                                                >
+                                                                    Disable key
+                                                                </button>
+                                                            )}
+                                                        </div>
                                                     )}
                                                 </div>
                                             )}
 
                                             {test && (
                                                 <p
-                                                    role="status"
+                                                    role={test.ok ? 'status' : 'alert'}
                                                     className={`mt-2 text-[12px] font-medium ${
                                                         test.ok ? 'text-forest-dark' : 'text-crimson'
                                                     }`}
@@ -623,12 +664,12 @@ export default function ProvidersIndex({
                                         </div>
 
                                         {canEdit && (
-                                            <div className="flex flex-wrap items-center gap-2">
+                                            <div className="flex items-center gap-1.5">
                                                 <button
                                                     type="button"
                                                     disabled={testingId === p.id}
                                                     onClick={() => void testConnection(p)}
-                                                    className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink disabled:opacity-50"
+                                                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink disabled:opacity-50 max-sm:min-h-11"
                                                 >
                                                     {testingId === p.id ? (
                                                         <Loader2 className="size-3.5 animate-spin" />
@@ -637,51 +678,18 @@ export default function ProvidersIndex({
                                                     )}
                                                     Test
                                                 </button>
-                                                {!p.is_default && p.is_active && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() =>
-                                                            router.patch(`/providers/${p.id}`, { is_default: true })
-                                                        }
-                                                        className="rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink"
-                                                    >
-                                                        Make default
-                                                    </button>
-                                                )}
-                                                <button
-                                                    type="button"
-                                                    disabled={togglingId === p.id}
-                                                    onClick={() => toggleProviderActive(p)}
-                                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition disabled:opacity-50 ${
-                                                        p.is_active
-                                                            ? 'border-line text-ink-secondary hover:border-amber/40 hover:bg-soft-amber hover:text-amber'
-                                                            : 'border-forest/30 bg-soft-forest text-forest-dark hover:bg-forest hover:text-white'
-                                                    }`}
-                                                >
-                                                    {togglingId === p.id ? (
-                                                        <Loader2 className="size-3.5 animate-spin" />
-                                                    ) : p.is_active ? (
-                                                        <PowerOff className="size-3.5" />
-                                                    ) : (
-                                                        <Power className="size-3.5" />
-                                                    )}
-                                                    {p.is_active ? 'Disable' : 'Enable'}
-                                                </button>
                                                 <button
                                                     type="button"
                                                     onClick={() => startEdit(p)}
-                                                    className="rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink"
+                                                    className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink max-sm:min-h-11"
                                                 >
+                                                    <Pencil className="size-3.5" />
                                                     Edit
                                                 </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => router.delete(`/providers/${p.id}`)}
-                                                    aria-label={`Delete ${p.display_name}`}
-                                                    className="rounded-lg border border-line p-1.5 text-crimson hover:bg-soft-crimson"
-                                                >
-                                                    <Trash2 className="size-3.5" />
-                                                </button>
+                                                <OverflowMenu
+                                                    label={`More actions for ${p.display_name}`}
+                                                    items={menuItems}
+                                                />
                                             </div>
                                         )}
                                     </div>
@@ -692,9 +700,9 @@ export default function ProvidersIndex({
                 </section>
 
                 {canEdit && (
-                    <section className="h-fit rounded-2xl border border-line bg-surface p-5">
+                    <section ref={formRef} className="h-fit rounded-2xl border border-line bg-surface p-5">
                         <div className="mb-4 flex items-center justify-between">
-                            <h2 className="text-[15px] font-bold">
+                            <h2 className="text-[15px] font-bold text-ink">
                                 {editingId ? 'Edit AI provider' : 'Add AI provider'}
                             </h2>
                             {editingId && (
@@ -710,7 +718,7 @@ export default function ProvidersIndex({
 
                         <form onSubmit={handleSubmit} className="space-y-3.5">
                             <div>
-                                <p className="mb-1 text-[12px] font-semibold text-ink-secondary">Quick setup</p>
+                                <p className="mb-1.5 text-[12px] font-semibold text-ink-secondary">Quick setup</p>
                                 <div className="flex flex-wrap gap-1.5">
                                     {QUICK_PRESETS.map((preset) => {
                                         const isActive = activePreset === preset.label;
@@ -720,7 +728,7 @@ export default function ProvidersIndex({
                                                 type="button"
                                                 aria-pressed={isActive}
                                                 onClick={() => applyPreset(preset)}
-                                                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+                                                className={`inline-flex min-h-8 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
                                                     isActive
                                                         ? 'border-forest bg-soft-forest text-forest-dark'
                                                         : 'border-line-strong bg-surface text-ink-secondary hover:border-forest hover:text-forest'
@@ -729,7 +737,7 @@ export default function ProvidersIndex({
                                                 <span>{preset.label}</span>
                                                 {preset.badge && (
                                                     <span
-                                                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                                        className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${
                                                             isActive
                                                                 ? 'bg-forest/15 text-forest-dark'
                                                                 : 'bg-surface-muted text-muted'
@@ -754,7 +762,7 @@ export default function ProvidersIndex({
                                     id="prov-type"
                                     value={form.data.provider}
                                     onChange={(e) => selectProviderType(e.target.value as ProviderKind)}
-                                    className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px] focus:border-forest focus:outline-none disabled:bg-surface-muted"
+                                    className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px] disabled:bg-surface-muted"
                                 >
                                     {(Object.keys(catalog) as ProviderKind[]).map((key) => (
                                         <option key={key} value={key}>
@@ -772,12 +780,13 @@ export default function ProvidersIndex({
                                     Display name
                                 </label>
                                 <input
+                                    ref={nameInputRef}
                                     id="prov-name"
                                     required
                                     value={form.data.display_name}
                                     onChange={(e) => form.setData('display_name', e.target.value)}
                                     placeholder="Production Gemini Flash"
-                                    className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
+                                    className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px]"
                                 />
                                 {form.errors.display_name && (
                                     <p role="alert" className="mt-1 text-[12px] text-crimson">
@@ -809,8 +818,8 @@ export default function ProvidersIndex({
                                     required
                                     value={form.data.model_name}
                                     onChange={(e) => form.setData('model_name', e.target.value)}
-                                    placeholder="llama-3.1-8b-instant"
-                                    className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[13px] focus:border-forest focus:outline-none"
+                                    placeholder="gpt-4.1-mini"
+                                    className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[13px]"
                                 />
                                 {liveModels.length > 0 ? (
                                     <div className="mt-1.5">
@@ -830,7 +839,7 @@ export default function ProvidersIndex({
                                                     form.setData('model_name', e.target.value);
                                                 }
                                             }}
-                                            className="w-full rounded-lg border border-line-strong bg-surface-muted px-2.5 py-1.5 font-mono text-[12px] text-ink focus:border-forest focus:outline-none"
+                                            className="w-full rounded-lg border border-line-strong bg-surface-muted px-2.5 py-1.5 font-mono text-[12px] text-ink"
                                         >
                                             {!liveModels.includes(form.data.model_name) && (
                                                 <option value="">Choose a fetched model…</option>
@@ -852,7 +861,7 @@ export default function ProvidersIndex({
                                                     onClick={() => form.setData('model_name', m)}
                                                     className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
                                                         form.data.model_name === m
-                                                            ? 'border-forest bg-forest/10 text-forest-dark'
+                                                            ? 'border-forest bg-soft-forest text-forest-dark'
                                                             : 'border-line bg-surface-muted text-ink-secondary hover:border-forest/50'
                                                     }`}
                                                 >
@@ -889,7 +898,7 @@ export default function ProvidersIndex({
                                         form.setData('base_url', e.target.value);
                                     }}
                                     placeholder={currentMeta?.default_base_url || 'https://api.openai.com/v1'}
-                                    className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px] focus:border-forest focus:outline-none"
+                                    className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px]"
                                 />
                                 {selectedPreset?.helperText && (
                                     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
@@ -942,13 +951,13 @@ export default function ProvidersIndex({
                                         value={form.data.api_key}
                                         onChange={(e) => form.setData('api_key', e.target.value)}
                                         placeholder={editingId ? '•••••••• (unchanged)' : 'sk-...'}
-                                        className="w-full rounded-lg border border-line-strong py-2 pr-10 pl-3 font-mono text-[12px] focus:border-forest focus:outline-none"
+                                        className="w-full rounded-lg border border-line-strong py-2 pr-11 pl-3 font-mono text-[12px]"
                                     />
                                     <button
                                         type="button"
                                         onClick={() => setShowKey((prev) => !prev)}
                                         aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                                        className="absolute right-2 rounded p-1 text-muted hover:text-ink"
+                                        className="absolute right-1.5 inline-flex size-8 items-center justify-center rounded text-muted hover:text-ink"
                                     >
                                         {showKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                                     </button>
@@ -966,7 +975,7 @@ export default function ProvidersIndex({
                                         htmlFor="prov-daily-req-limit"
                                         className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                                     >
-                                        Daily request limit
+                                        Daily request cap
                                     </label>
                                     <input
                                         id="prov-daily-req-limit"
@@ -987,7 +996,7 @@ export default function ProvidersIndex({
                                             );
                                         }}
                                         placeholder="Unlimited"
-                                        className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px] tabular-nums focus:border-forest focus:outline-none"
+                                        className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px] tabular-nums"
                                     />
                                 </div>
                                 <div>
@@ -995,7 +1004,7 @@ export default function ProvidersIndex({
                                         htmlFor="prov-daily-tok-limit"
                                         className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                                     >
-                                        Daily token limit
+                                        Daily token cap
                                     </label>
                                     <input
                                         id="prov-daily-tok-limit"
@@ -1016,13 +1025,12 @@ export default function ProvidersIndex({
                                             );
                                         }}
                                         placeholder="Unlimited"
-                                        className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px] tabular-nums focus:border-forest focus:outline-none"
+                                        className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px] tabular-nums"
                                     />
                                 </div>
                             </div>
                             <p className="-mt-1.5 text-[11px] text-muted">
-                                Optional UTC daily caps. When reached, CreatorOS automatically skips this key and falls
-                                back to the next active provider.
+                                Optional UTC daily limits. When reached, CreatorOS falls back to the next active key.
                             </p>
 
                             <label className="flex items-center gap-2 text-[13px] text-ink-secondary">
@@ -1040,7 +1048,11 @@ export default function ProvidersIndex({
                                 disabled={form.processing}
                                 className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-forest px-4 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
                             >
-                                <Sparkles className="size-4" />
+                                {form.processing ? (
+                                    <Loader2 className="size-4 animate-spin" />
+                                ) : (
+                                    <Sparkles className="size-4" />
+                                )}
                                 <span>
                                     {form.processing ? 'Saving…' : editingId ? 'Save provider' : 'Add provider'}
                                 </span>
@@ -1049,6 +1061,29 @@ export default function ProvidersIndex({
                     </section>
                 )}
             </div>
+
+            <ConfirmDialog
+                open={Boolean(deleteTarget)}
+                tone="danger"
+                title={deleteTarget ? `Delete "${deleteTarget.display_name}"?` : 'Delete AI provider?'}
+                description="This permanently deletes the encrypted API key and configuration. Any jobs explicitly routed to this key will fail until another provider is selected."
+                confirmLabel={isPending('delete-provider') ? 'Deleting…' : 'Delete provider'}
+                loading={isPending('delete-provider')}
+                onCancel={() => setDeleteTarget(null)}
+                onConfirm={() => {
+                    if (!deleteTarget) return;
+                    const id = deleteTarget.id;
+                    const name = deleteTarget.display_name;
+                    router.delete(`/providers/${id}`, {
+                        preserveScroll: true,
+                        ...track('delete-provider', {
+                            onFinish: () => setDeleteTarget(null),
+                        }),
+                        onSuccess: () => setLocalToast({ message: `Deleted ${name}.` }),
+                        onError: () => setLocalToast({ message: `Could not delete ${name}.`, isError: true }),
+                    });
+                }}
+            />
         </StudioLayout>
     );
 }

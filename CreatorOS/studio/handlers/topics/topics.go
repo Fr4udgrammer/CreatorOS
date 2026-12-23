@@ -31,6 +31,40 @@ type ListQuery struct {
 	Sort      string `json:"sort"`
 }
 
+type StoreTopicInput struct {
+	ChannelID       string `json:"channel_id"`
+	Title           string `json:"title"`
+	Angle           string `json:"angle"`
+	AudiencePromise string `json:"audience_promise"`
+	Rationale       string `json:"rationale"`
+}
+
+func (f *StoreTopicInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.ChannelID, rule.Required, rule.UUID),
+		rule.Field(&f.Title, rule.Required, rule.Min(3), rule.Max(220)),
+		rule.Field(&f.Angle, rule.Required, rule.Min(3), rule.Max(1000)),
+		rule.Field(&f.AudiencePromise, rule.Max(1000)),
+		rule.Field(&f.Rationale, rule.Max(1000)),
+	)
+}
+
+type UpdateTopicInput struct {
+	Title           string `json:"title"`
+	Angle           string `json:"angle"`
+	AudiencePromise string `json:"audience_promise"`
+	Rationale       string `json:"rationale"`
+}
+
+func (f *UpdateTopicInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Title, rule.Required, rule.Min(3), rule.Max(220)),
+		rule.Field(&f.Angle, rule.Required, rule.Min(3), rule.Max(1000)),
+		rule.Field(&f.AudiencePromise, rule.Max(1000)),
+		rule.Field(&f.Rationale, rule.Max(1000)),
+	)
+}
+
 type GenerateInput struct {
 	ChannelID        string  `json:"channel_id"`
 	Niche            string  `json:"niche"`
@@ -255,6 +289,127 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	return web.JSON(detail)
+}
+
+func Store(r *web.Request) *web.Response {
+	if err := auth.Authorize(r, models.RequireEditor()); err != nil {
+		return web.Fail(err)
+	}
+	form, err := r.Validate[StoreTopicInput]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	user := models.CurrentUser(r)
+	channelID, _ := uuid.Parse(form.ChannelID)
+	if _, err := model.Query[models.Channel]().WhereEq("id", channelID).WhereEq("tenant_id", user.TenantID).First(r); err != nil {
+		if db.IsNotFound(err) {
+			return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Channel not found"})
+		}
+		return web.Fail(err)
+	}
+
+	var promisePtr *string
+	if trimmed := strings.TrimSpace(form.AudiencePromise); trimmed != "" {
+		promisePtr = &trimmed
+	}
+	var rationalePtr *string
+	if trimmed := strings.TrimSpace(form.Rationale); trimmed != "" {
+		rationalePtr = &trimmed
+	}
+
+	now := date.Now(r)
+	topic := models.Topic{
+		ID:              uuid.NewV7(),
+		TenantID:        user.TenantID,
+		ChannelID:       channelID,
+		Title:           strings.TrimSpace(form.Title),
+		Angle:           strings.TrimSpace(form.Angle),
+		AudiencePromise: promisePtr,
+		Rationale:       rationalePtr,
+		Status:          models.TopicStatusIdea,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := model.Create(r, &topic); err != nil {
+		return web.Fail(err)
+	}
+
+	act := audit.ActorFromContext(r, user)
+	entType := "topic"
+	entID := topic.ID.String()
+	_ = audit.Record(r, audit.Entry{
+		TenantID:   user.TenantID,
+		ActorType:  act.Type,
+		ActorID:    &act.ID,
+		ActorLabel: act.Label,
+		Action:     "topic.created_manual",
+		EntityType: &entType,
+		EntityID:   &entID,
+		IPAddress:  audit.PtrString(r.IP()),
+		RequestID:  audit.PtrString(r.Header.Get("X-Request-ID")),
+	})
+
+	inertia.Flash(r, "status", "Topic added to your board.")
+	return web.Redirect("/?channel=" + channelID.String() + "&topic=" + topic.ID.String())
+}
+
+func Update(r *web.Request) *web.Response {
+	if err := auth.Authorize(r, models.RequireEditor()); err != nil {
+		return web.Fail(err)
+	}
+	topicID, err := uuid.Parse(r.PathValue("topic"))
+	if err != nil {
+		return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Topic not found"})
+	}
+	form, err := r.Validate[UpdateTopicInput]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	user := models.CurrentUser(r)
+	topic, err := model.Query[models.Topic]().WhereEq("id", topicID).WhereEq("tenant_id", user.TenantID).First(r)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Topic not found"})
+		}
+		return web.Fail(err)
+	}
+
+	var promiseVal any
+	if trimmed := strings.TrimSpace(form.AudiencePromise); trimmed != "" {
+		promiseVal = trimmed
+	}
+	var rationaleVal any
+	if trimmed := strings.TrimSpace(form.Rationale); trimmed != "" {
+		rationaleVal = trimmed
+	}
+
+	if err := model.Update(r, &topic, db.Values{
+		"title":            strings.TrimSpace(form.Title),
+		"angle":            strings.TrimSpace(form.Angle),
+		"audience_promise": promiseVal,
+		"rationale":        rationaleVal,
+		"updated_at":       date.Now(r),
+	}); err != nil {
+		return web.Fail(err)
+	}
+
+	act := audit.ActorFromContext(r, user)
+	entType := "topic"
+	entID := topicID.String()
+	_ = audit.Record(r, audit.Entry{
+		TenantID:   user.TenantID,
+		ActorType:  act.Type,
+		ActorID:    &act.ID,
+		ActorLabel: act.Label,
+		Action:     "topic.updated",
+		EntityType: &entType,
+		EntityID:   &entID,
+		IPAddress:  audit.PtrString(r.IP()),
+		RequestID:  audit.PtrString(r.Header.Get("X-Request-ID")),
+	})
+
+	inertia.Flash(r, "status", "Topic updated.")
+	return web.Back()
 }
 
 func Generate(r *web.Request) *web.Response {

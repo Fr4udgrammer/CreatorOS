@@ -1,7 +1,10 @@
 import { router, useForm } from '@inertiajs/react';
-import { Check, Download, GitCompare, MessageSquareWarning, Pencil, Sparkles } from 'lucide-react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { Check, Clock, Download, Eye, GitCompare, Loader2, MessageSquareWarning, Pencil, Sparkles } from 'lucide-react';
+import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { estimateSpokenStats, formatDurationCompact } from '../lib/labels';
+import { useActionPending } from '../lib/useActionPending';
 import type { Script } from '../types/creatoros';
+import { ConfirmDialog } from './ConfirmDialog';
 import { StatusChip } from './StatusChip';
 
 interface DiffLine {
@@ -32,6 +35,10 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
     const [showDiff, setShowDiff] = useState(false);
     const [diffData, setDiffData] = useState<ScriptDiff | null>(null);
     const [diffError, setDiffError] = useState<string | null>(null);
+    const [showApproveConfirm, setShowApproveConfirm] = useState(false);
+    const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
+
+    const { isPending, track } = useActionPending();
 
     const activeScript = scripts.find((s) => s.id === activeScriptId) ?? scripts[0];
     const isLatest = Boolean(activeScript && scripts[0]?.id === activeScript.id);
@@ -41,17 +48,6 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
             setActiveScriptId(scripts[0].id);
         }
     }, [scripts, activeScriptId]);
-
-    useEffect(() => {
-        function onKeyDown(e: KeyboardEvent) {
-            if (e.key === 'Escape') {
-                setShowChangesDrawer(false);
-                setIsEditing(false);
-            }
-        }
-        window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
-    }, []);
 
     const editForm = useForm({
         title: activeScript?.title ?? '',
@@ -64,9 +60,28 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
         notes: '',
     });
 
+    const isDirty = (isEditing && editForm.isDirty) || (showChangesDrawer && changeForm.data.notes.trim() !== '');
+
+    const requestGuardedTransition = useCallback(
+        (action: () => void) => {
+            if (isDirty) {
+                setPendingDiscardAction(() => action);
+            } else {
+                action();
+            }
+        },
+        [isDirty],
+    );
+
     useEffect(() => {
         if (activeScript) {
             editForm.setData({
+                title: activeScript.title,
+                hook: activeScript.hook,
+                narration: activeScript.narration,
+                estimated_duration_seconds: activeScript.estimated_duration_seconds ?? 540,
+            });
+            editForm.setDefaults({
                 title: activeScript.title,
                 hook: activeScript.hook,
                 narration: activeScript.narration,
@@ -77,9 +92,62 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
         }
     }, [activeScript?.id]);
 
+    // Warn before closing/reloading browser tab while edits are unsaved.
+    useEffect(() => {
+        if (!isDirty) return;
+        function handleBeforeUnload(e: BeforeUnloadEvent) {
+            e.preventDefault();
+            e.returnValue = '';
+        }
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    }, [isDirty]);
+
+    const submitEditProgrammatic = useCallback(() => {
+        if (!activeScript || editForm.processing) return;
+        editForm.patch(`/scripts/${activeScript.id}`, {
+            preserveScroll: true,
+            onSuccess: () => setIsEditing(false),
+        });
+    }, [activeScript, editForm]);
+
+    // Keyboard shortcuts: Esc prompts when dirty; Cmd/Ctrl+S saves in edit mode.
+    useEffect(() => {
+        function onKeyDown(e: KeyboardEvent) {
+            if (isEditing && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+                e.preventDefault();
+                submitEditProgrammatic();
+                return;
+            }
+            if (
+                e.key === 'Escape' &&
+                (isEditing || showChangesDrawer) &&
+                !showApproveConfirm &&
+                !pendingDiscardAction
+            ) {
+                e.preventDefault();
+                requestGuardedTransition(() => {
+                    setShowChangesDrawer(false);
+                    setIsEditing(false);
+                });
+            }
+        }
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [
+        isEditing,
+        showChangesDrawer,
+        showApproveConfirm,
+        pendingDiscardAction,
+        requestGuardedTransition,
+        submitEditProgrammatic,
+    ]);
+
     if (!activeScript) {
         return null;
     }
+
+    const livePacing = estimateSpokenStats(isEditing ? editForm.data.narration : activeScript.narration);
 
     async function toggleDiff() {
         if (showDiff) {
@@ -94,7 +162,7 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
             });
             const body = await res.json();
             if (!res.ok) {
-                setDiffError(body.message || 'Could not compute diff');
+                setDiffError(body.message || 'Could not compute version comparison');
                 return;
             }
             setDiffData(body.diff);
@@ -105,10 +173,7 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
 
     function submitEdit(e: FormEvent) {
         e.preventDefault();
-        editForm.patch(`/scripts/${activeScript.id}`, {
-            preserveScroll: true,
-            onSuccess: () => setIsEditing(false),
-        });
+        submitEditProgrammatic();
     }
 
     function submitChanges(e: FormEvent) {
@@ -128,37 +193,54 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
             activeScript.status === 'pending_review' ||
             activeScript.status === 'changes_requested');
 
+    const editErrors = Object.values(editForm.errors).filter(Boolean);
+
     return (
         <section className="rounded-2xl border border-line bg-surface p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-[15px] font-bold text-ink">Script Studio</h3>
+                    <h3 className="text-[15px] font-bold text-ink">Script Desk</h3>
                     <StatusChip status={activeScript.status} />
-                    {activeScript.estimated_duration_seconds && (
-                        <span className="rounded bg-surface-muted px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted">
-                            ~{Math.round(activeScript.estimated_duration_seconds / 60)}m (
-                            {activeScript.estimated_duration_seconds}s)
-                        </span>
-                    )}
+                    <span
+                        className="inline-flex items-center gap-1 rounded-md bg-surface-muted px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-secondary"
+                        title="Estimated spoken duration at 150 words per minute"
+                    >
+                        <Clock className="size-3 text-muted" />~{formatDurationCompact(livePacing.seconds)} (
+                        {livePacing.words.toLocaleString()} words)
+                    </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                     {scripts.length > 1 && (
-                        <div className="flex items-center gap-1 rounded-lg bg-surface-muted p-0.5">
-                            {scripts.map((s) => (
-                                <button
-                                    key={s.id}
-                                    type="button"
-                                    onClick={() => setActiveScriptId(s.id)}
-                                    className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition ${
-                                        s.id === activeScript.id
-                                            ? 'bg-surface text-ink shadow-xs'
-                                            : 'text-muted hover:text-ink'
-                                    }`}
-                                >
-                                    v{s.version_number}
-                                </button>
-                            ))}
+                        <div
+                            role="tablist"
+                            aria-label="Script versions"
+                            className="flex items-center gap-1 rounded-lg bg-surface-muted p-0.5"
+                        >
+                            {scripts.map((s) => {
+                                const active = s.id === activeScript.id;
+                                return (
+                                    <button
+                                        key={s.id}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        onClick={() => {
+                                            if (s.id === activeScript.id) return;
+                                            requestGuardedTransition(() => {
+                                                setIsEditing(false);
+                                                setShowChangesDrawer(false);
+                                                setActiveScriptId(s.id);
+                                            });
+                                        }}
+                                        className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold transition max-sm:min-h-9 ${
+                                            active ? 'bg-surface text-ink shadow-2xs' : 'text-muted hover:text-ink'
+                                        }`}
+                                    >
+                                        v{s.version_number}
+                                    </button>
+                                );
+                            })}
                         </div>
                     )}
 
@@ -166,7 +248,8 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                         <button
                             type="button"
                             onClick={() => void toggleDiff()}
-                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] font-medium ${
+                            aria-pressed={showDiff}
+                            className={`inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] font-medium max-sm:min-h-11 ${
                                 showDiff
                                     ? 'border-indigo bg-soft-indigo text-indigo'
                                     : 'border-line text-ink-secondary hover:bg-surface-subtle'
@@ -180,24 +263,31 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                     {editable && (
                         <button
                             type="button"
-                            onClick={() => setIsEditing((prev) => !prev)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle"
+                            onClick={() => {
+                                if (isEditing) {
+                                    requestGuardedTransition(() => setIsEditing(false));
+                                } else {
+                                    setIsEditing(true);
+                                }
+                            }}
+                            className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink max-sm:min-h-11"
                         >
                             <Pencil className="size-3.5" />
-                            {isEditing ? 'Close editor' : 'Edit'}
+                            {isEditing ? 'Close editor' : 'Edit script'}
                         </button>
                     )}
 
                     <a
                         href={`/scripts/${activeScript.id}/export?format=md`}
-                        className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle"
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink max-sm:min-h-11"
                     >
                         <Download className="size-3.5" />
                         .md
                     </a>
                     <a
                         href={`/scripts/${activeScript.id}/export?format=json`}
-                        className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle"
+                        aria-label="Export script as JSON"
+                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line px-2.5 py-1 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink max-sm:min-h-11"
                     >
                         .json
                     </a>
@@ -205,7 +295,7 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
             </div>
 
             {activeScript.revision_notes && (
-                <div className="mb-4 rounded-xl border border-amber/25 bg-soft-amber p-3 text-[13px] text-amber">
+                <div className="mb-4 rounded-xl border border-amber/25 bg-soft-amber p-3.5 text-[13px] text-amber">
                     <span className="font-bold">Reviewer notes:</span> {activeScript.revision_notes}
                 </div>
             )}
@@ -221,7 +311,7 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                         <button
                             type="button"
                             onClick={() => setShowDiff(false)}
-                            className="text-[12px] text-muted hover:text-ink"
+                            className="text-[12px] font-medium text-muted hover:text-ink"
                         >
                             Close
                         </button>
@@ -232,7 +322,7 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                         </p>
                     )}
                     {diffData && (
-                        <div className="max-h-72 overflow-y-auto rounded-lg border border-line bg-surface p-2 font-mono text-[12px] leading-relaxed">
+                        <div className="slim-scroll max-h-72 overflow-y-auto rounded-lg border border-line bg-surface p-2 font-mono text-[12px] leading-relaxed">
                             {diffData.narration_lines.map((line, i) => (
                                 <div
                                     key={i}
@@ -254,7 +344,16 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
             )}
 
             {isEditing ? (
-                <form onSubmit={submitEdit} className="space-y-3 rounded-xl border border-line bg-surface-subtle p-4">
+                <form onSubmit={submitEdit} className="space-y-3.5 rounded-xl border border-line bg-surface-subtle p-4">
+                    {editErrors.length > 0 && (
+                        <div
+                            role="alert"
+                            className="rounded-lg border border-crimson/30 bg-soft-crimson px-3 py-2 text-[12px] text-crimson"
+                        >
+                            Please fix the highlighted script fields before saving.
+                        </div>
+                    )}
+
                     <div>
                         <label
                             htmlFor={`edit-title-${activeScript.id}`}
@@ -264,6 +363,7 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                         </label>
                         <input
                             id={`edit-title-${activeScript.id}`}
+                            required
                             value={editForm.data.title}
                             onChange={(e) => editForm.setData('title', e.target.value)}
                             className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px]"
@@ -279,38 +379,69 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                             htmlFor={`edit-hook-${activeScript.id}`}
                             className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                         >
-                            Hook
+                            Opening hook
                         </label>
                         <textarea
                             id={`edit-hook-${activeScript.id}`}
                             rows={2}
+                            required
                             value={editForm.data.hook}
                             onChange={(e) => editForm.setData('hook', e.target.value)}
                             className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px]"
                         />
+                        {editForm.errors.hook && (
+                            <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                {editForm.errors.hook}
+                            </p>
+                        )}
                     </div>
                     <div>
-                        <label
-                            htmlFor={`edit-narration-${activeScript.id}`}
-                            className="mb-1 block text-[12px] font-semibold text-ink-secondary"
-                        >
-                            Narration
-                        </label>
+                        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                            <label
+                                htmlFor={`edit-narration-${activeScript.id}`}
+                                className="text-[12px] font-semibold text-ink-secondary"
+                            >
+                                Narration script
+                            </label>
+                            <div className="flex items-center gap-2 text-[11px] text-muted">
+                                <span className="font-mono tabular-nums">
+                                    {livePacing.words.toLocaleString()} words · ~
+                                    {formatDurationCompact(livePacing.seconds)} at 150 wpm
+                                </span>
+                                {livePacing.seconds > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            editForm.setData('estimated_duration_seconds', livePacing.seconds)
+                                        }
+                                        className="font-semibold text-forest hover:underline"
+                                    >
+                                        Sync duration
+                                    </button>
+                                )}
+                            </div>
+                        </div>
                         <textarea
                             id={`edit-narration-${activeScript.id}`}
-                            rows={10}
+                            rows={12}
+                            required
                             value={editForm.data.narration}
                             onChange={(e) => editForm.setData('narration', e.target.value)}
-                            className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px] leading-relaxed"
+                            className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2.5 text-[14px] leading-relaxed"
                         />
+                        {editForm.errors.narration && (
+                            <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                {editForm.errors.narration}
+                            </p>
+                        )}
                     </div>
-                    <div className="flex items-center justify-between gap-3">
-                        <div className="w-44">
+                    <div className="flex flex-wrap items-end justify-between gap-3">
+                        <div className="w-48">
                             <label
                                 htmlFor={`edit-dur-${activeScript.id}`}
                                 className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                             >
-                                Est. duration (sec)
+                                Target runtime (seconds)
                             </label>
                             <input
                                 id={`edit-dur-${activeScript.id}`}
@@ -319,23 +450,30 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                                 max={86400}
                                 value={editForm.data.estimated_duration_seconds}
                                 onChange={(e) => editForm.setData('estimated_duration_seconds', Number(e.target.value))}
-                                className="w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 font-mono text-[13px]"
+                                className="w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 font-mono text-[13px] tabular-nums"
                             />
+                            {editForm.errors.estimated_duration_seconds && (
+                                <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                    {editForm.errors.estimated_duration_seconds}
+                                </p>
+                            )}
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex items-center gap-2">
+                            <span className="hidden text-[11px] text-muted sm:inline">Tip: Ctrl/⌘+S to save</span>
                             <button
                                 type="button"
-                                onClick={() => setIsEditing(false)}
-                                className="rounded-lg border border-line px-3 py-2 text-[12px] font-semibold text-ink-secondary"
+                                onClick={() => requestGuardedTransition(() => setIsEditing(false))}
+                                className="min-h-10 rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-[12px] font-semibold text-ink-secondary hover:text-ink"
                             >
                                 Cancel
                             </button>
                             <button
                                 type="submit"
                                 disabled={editForm.processing}
-                                className="rounded-lg bg-forest px-4 py-2 text-[12px] font-semibold text-white hover:bg-forest-dark"
+                                className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-forest px-4 py-2 text-[12px] font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
                             >
-                                {editForm.processing ? 'Saving…' : 'Save draft'}
+                                {editForm.processing && <Loader2 className="size-3.5 animate-spin" />}
+                                <span>{editForm.processing ? 'Saving…' : 'Save draft'}</span>
                             </button>
                         </div>
                     </div>
@@ -343,35 +481,75 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
             ) : (
                 <div className="space-y-4">
                     <div>
-                        <h4 className="text-[16px] font-bold text-ink">{activeScript.title}</h4>
-                        <div className="mt-2 rounded-xl bg-surface-subtle p-3.5 text-[14px] text-ink-secondary">
-                            <span className="mr-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
+                        <h4 className="text-[16px] font-bold tracking-tight text-ink">{activeScript.title}</h4>
+                        <div className="mt-2 rounded-xl border border-line bg-surface-subtle p-3.5 text-[14px] leading-relaxed text-ink">
+                            <span className="mr-2 rounded bg-soft-forest px-1.5 py-0.5 text-[11px] font-semibold text-forest-dark">
                                 Hook
                             </span>
                             {activeScript.hook}
                         </div>
                     </div>
 
-                    {activeScript.outline?.length > 0 && (
+                    {/* A/V Beat Sheet: pairs outline structure with visual directions */}
+                    {(activeScript.outline?.length > 0 || activeScript.visual_directions?.length > 0) && (
                         <div>
-                            <h5 className="mb-1.5 text-[12px] font-bold uppercase tracking-wider text-muted">
-                                Structure ({activeScript.outline.length} sections)
+                            <h5 className="mb-2 text-[13px] font-semibold text-ink">
+                                A/V Beat Sheet ({activeScript.outline?.length || activeScript.visual_directions?.length}{' '}
+                                beats)
                             </h5>
-                            <ol className="space-y-1.5 text-[13px]">
-                                {activeScript.outline.map((sec, idx) => (
-                                    <li key={idx} className="rounded-lg border border-line px-3 py-2">
-                                        <span className="font-mono text-[11px] text-muted">0{idx + 1}. </span>
-                                        <span className="font-semibold text-ink">{sec.heading}</span>
-                                        <span className="text-muted"> — {sec.purpose}</span>
-                                    </li>
-                                ))}
-                            </ol>
+                            <div className="overflow-hidden rounded-xl border border-line">
+                                <div className="hidden grid-cols-[1.1fr_1fr] border-b border-line bg-surface-subtle px-3.5 py-2 text-[11px] font-semibold text-muted sm:grid">
+                                    <span>Audio &amp; Narrative Beat</span>
+                                    <span className="inline-flex items-center gap-1">
+                                        <Eye className="size-3" />
+                                        Visual Direction
+                                    </span>
+                                </div>
+                                <ol className="divide-y divide-line text-[13px]">
+                                    {(activeScript.outline?.length
+                                        ? activeScript.outline
+                                        : activeScript.visual_directions.map((vd) => ({
+                                              heading: vd.section,
+                                              purpose: '',
+                                          }))
+                                    ).map((sec, idx) => {
+                                        const matchedVisual =
+                                            activeScript.visual_directions?.find(
+                                                (v) => v.section.toLowerCase() === sec.heading.toLowerCase(),
+                                            ) ?? activeScript.visual_directions?.[idx];
+                                        return (
+                                            <li
+                                                key={idx}
+                                                className="grid gap-2 bg-surface px-3.5 py-2.5 sm:grid-cols-[1.1fr_1fr] sm:gap-4"
+                                            >
+                                                <div>
+                                                    <span className="font-mono text-[11px] text-muted">
+                                                        {String(idx + 1).padStart(2, '0')}.{' '}
+                                                    </span>
+                                                    <span className="font-semibold text-ink">{sec.heading}</span>
+                                                    {sec.purpose && (
+                                                        <p className="mt-0.5 text-[12px] text-muted">{sec.purpose}</p>
+                                                    )}
+                                                </div>
+                                                <div className="text-[12px] text-ink-secondary">
+                                                    {matchedVisual?.visual ? (
+                                                        matchedVisual.visual
+                                                    ) : (
+                                                        <span className="text-muted">No visual cue recorded</span>
+                                                    )}
+                                                </div>
+                                            </li>
+                                        );
+                                    })}
+                                </ol>
+                            </div>
                         </div>
                     )}
 
                     <details open={!isProductionActive}>
                         <summary className="cursor-pointer text-[13px] font-semibold text-forest hover:text-forest-dark">
-                            Read full narration ({activeScript.narration.split(/\s+/).filter(Boolean).length} words)
+                            Full narration ({livePacing.words.toLocaleString()} words · ~
+                            {formatDurationCompact(livePacing.seconds)} spoken)
                         </summary>
                         <div className="mt-2 max-w-[68ch] rounded-xl border border-line bg-surface-subtle p-4 text-[14px] leading-relaxed whitespace-pre-wrap text-ink">
                             {activeScript.narration}
@@ -385,19 +563,22 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                     <>
                         <button
                             type="button"
-                            onClick={() =>
-                                router.post(`/scripts/${activeScript.id}/approve`, {}, { preserveScroll: true })
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-forest px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark"
+                            disabled={isPending('approve')}
+                            onClick={() => setShowApproveConfirm(true)}
+                            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-forest px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
                         >
-                            <Check className="size-4" />
-                            Approve for production
+                            {isPending('approve') ? (
+                                <Loader2 className="size-4 animate-spin" />
+                            ) : (
+                                <Check className="size-4" />
+                            )}
+                            {isPending('approve') ? 'Approving…' : 'Approve for production'}
                         </button>
                         <button
                             type="button"
                             aria-expanded={showChangesDrawer}
                             onClick={() => setShowChangesDrawer((prev) => !prev)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber/40 bg-soft-amber px-3.5 py-2 text-[13px] font-semibold text-amber hover:bg-amber/15"
+                            className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-amber/40 bg-soft-amber px-3.5 py-2 text-[13px] font-semibold text-amber hover:bg-amber/15"
                         >
                             <MessageSquareWarning className="size-4" />
                             Request changes
@@ -408,22 +589,30 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                 {canEdit && isLatest && activeScript.status === 'changes_requested' && (
                     <button
                         type="button"
+                        disabled={isPending('revise')}
                         onClick={() =>
                             router.post(
                                 `/scripts/${activeScript.id}/revise`,
                                 { provider_config_id: selectedProviderId || null },
-                                { preserveScroll: true },
+                                {
+                                    preserveScroll: true,
+                                    ...track('revise'),
+                                },
                             )
                         }
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg bg-forest px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
                     >
-                        <Sparkles className="size-4" />
-                        Draft AI revision from feedback
+                        {isPending('revise') ? (
+                            <Loader2 className="size-4 animate-spin" />
+                        ) : (
+                            <Sparkles className="size-4" />
+                        )}
+                        {isPending('revise') ? 'Queueing revision…' : 'Draft AI revision from feedback'}
                     </button>
                 )}
 
                 {activeScript.approved_by && (
-                    <span className="ml-auto font-mono text-[11px] text-forest-dark">
+                    <span className="ml-auto text-[12px] font-medium text-forest-dark">
                         Approved by {activeScript.approved_by}
                     </span>
                 )}
@@ -438,7 +627,7 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                         htmlFor={`revision-notes-${activeScript.id}`}
                         className="block text-[12px] font-semibold text-ink"
                     >
-                        Revision notes for Scriptwriter
+                        Revision notes for writer
                     </label>
                     <textarea
                         id={`revision-notes-${activeScript.id}`}
@@ -457,21 +646,59 @@ export function ScriptPanel({ scripts, selectedProviderId, canEdit, canReview, i
                     <div className="flex justify-end gap-2">
                         <button
                             type="button"
-                            onClick={() => setShowChangesDrawer(false)}
-                            className="rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium"
+                            onClick={() => requestGuardedTransition(() => setShowChangesDrawer(false))}
+                            className="min-h-9 rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-secondary hover:text-ink"
                         >
                             Cancel
                         </button>
                         <button
                             type="submit"
                             disabled={changeForm.processing}
-                            className="rounded-lg bg-amber px-3.5 py-1.5 text-[12px] font-semibold text-white"
+                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-amber px-3.5 py-1.5 text-[12px] font-semibold text-white disabled:opacity-60"
                         >
-                            {changeForm.processing ? 'Sending…' : 'Send revision request'}
+                            {changeForm.processing && <Loader2 className="size-3.5 animate-spin" />}
+                            <span>{changeForm.processing ? 'Sending…' : 'Send revision request'}</span>
                         </button>
                     </div>
                 </form>
             )}
+
+            <ConfirmDialog
+                open={showApproveConfirm}
+                tone="primary"
+                title={`Approve Script v${activeScript.version_number} for production?`}
+                description="Approving locks this version from further text edits and unlocks shot planning, asset licensing, and video rendering."
+                confirmLabel={isPending('approve') ? 'Approving…' : 'Approve & lock script'}
+                loading={isPending('approve')}
+                onCancel={() => setShowApproveConfirm(false)}
+                onConfirm={() => {
+                    router.post(
+                        `/scripts/${activeScript.id}/approve`,
+                        {},
+                        {
+                            preserveScroll: true,
+                            ...track('approve', {
+                                onFinish: () => setShowApproveConfirm(false),
+                            }),
+                        },
+                    );
+                }}
+            />
+
+            <ConfirmDialog
+                open={Boolean(pendingDiscardAction)}
+                tone="warning"
+                title="Discard unsaved script changes?"
+                description="You have unsaved edits in the Script Desk. Leaving now will discard those changes."
+                confirmLabel="Discard changes"
+                cancelLabel="Keep editing"
+                onCancel={() => setPendingDiscardAction(null)}
+                onConfirm={() => {
+                    const action = pendingDiscardAction;
+                    setPendingDiscardAction(null);
+                    action?.();
+                }}
+            />
         </section>
     );
 }

@@ -171,11 +171,12 @@ func Index(r *web.Request) *web.Response {
 		"selected_detail":         selectedDetail,
 		"active_jobs":             activeJobs,
 		"filters": map[string]any{
-			"view":  view,
-			"stage": stage,
-			"q":     strings.TrimSpace(q.Q),
-			"sort":  sort,
-			"page":  page,
+			"view":     view,
+			"stage":    stage,
+			"q":        strings.TrimSpace(q.Q),
+			"sort":     sort,
+			"page":     page,
+			"per_page": perPage,
 		},
 	})
 }

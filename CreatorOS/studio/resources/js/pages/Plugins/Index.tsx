@@ -1,8 +1,13 @@
 import { Head, router, useForm, usePage } from '@inertiajs/react';
-import { Activity, ExternalLink, Plus, Power, Puzzle, Settings2, Star, Trash2, Zap } from 'lucide-react';
+import { Activity, ExternalLink, Loader2, Plus, Power, Puzzle, Settings2, Star, Trash2, Zap } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
-import StudioLayout from '../../layouts/StudioLayout';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
+import { StatusChip } from '../../components/StatusChip';
+import StudioLayout, { type LocalToastValue } from '../../layouts/StudioLayout';
 import { csrfHeaders } from '../../lib/csrf';
+import { formatCapability, formatPluginCategory, formatPluginDriver, formatRelativeTime } from '../../lib/labels';
+import { useActionPending } from '../../lib/useActionPending';
 import type {
     PluginCategory,
     PluginDriver,
@@ -20,13 +25,13 @@ interface Props {
     deliveries: WebhookDelivery[];
 }
 
-const CATEGORY_LABELS: Record<PluginCategory, string> = {
-    video_renderer: 'Video Renderer',
-    research_enrichment: 'Research Enrichment',
-    asset_sourcing: 'Asset Sourcing',
-    tts_voice: 'TTS / Voice',
-    post_publish: 'Post-Publish',
-};
+const PLUGIN_CATEGORIES: PluginCategory[] = [
+    'video_renderer',
+    'research_enrichment',
+    'asset_sourcing',
+    'tts_voice',
+    'post_publish',
+];
 
 const ELEVENLABS_VOICE_PRESETS = [
     { id: 'JBFqnCBsd6RMkjVDRZzb', label: 'George — Warm British Narrator' },
@@ -53,6 +58,7 @@ interface ElevenLabsVoice {
 export default function PluginsIndex({ plugins, catalog, executions, deliveries }: Props) {
     const user = usePage<SharedPageProps>().props.auth.user;
     const canEdit = user?.role === 'admin' || user?.role === 'editor';
+    const { isPending, track } = useActionPending();
 
     const [testingId, setTestingId] = useState<string | null>(null);
     const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
@@ -62,8 +68,9 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
     const [editVoiceId, setEditVoiceId] = useState('');
     const [editModelId, setEditModelId] = useState('eleven_multilingual_v2');
     const [savingEdit, setSavingEdit] = useState(false);
-    const [localToast, setLocalToast] = useState<string | null>(null);
+    const [localToast, setLocalToast] = useState<LocalToastValue>(null);
     const [telemetryTab, setTelemetryTab] = useState<'executions' | 'webhooks'>('executions');
+    const [deleteTarget, setDeleteTarget] = useState<PublicPlugin | null>(null);
 
     const form = useForm<{
         slug: string;
@@ -88,6 +95,19 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
         is_default: false,
     });
 
+    function resolveVoiceLabel(pluginId: string, voiceId: string): string {
+        const discovered = discoveredVoices[pluginId]?.find((v) => v.voice_id === voiceId);
+        if (discovered) return discovered.name;
+        const preset = ELEVENLABS_VOICE_PRESETS.find((v) => v.id === voiceId);
+        if (preset) return preset.label.split(' — ')[0];
+        return `${voiceId.slice(0, 8)}…`;
+    }
+
+    function resolveModelLabel(modelId: string): string {
+        const found = ELEVENLABS_MODELS.find((m) => m.id === modelId);
+        return found ? found.label.split(' (')[0] : modelId;
+    }
+
     function handleCreate(e: FormEvent) {
         e.preventDefault();
         form.transform((data) => ({
@@ -96,7 +116,14 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
         }));
         form.post('/plugins', {
             preserveScroll: true,
-            onSuccess: () => form.reset(),
+            onSuccess: () => {
+                form.reset();
+                setLocalToast({ message: 'Plugin registered.' });
+            },
+            onError: (errors) => {
+                const msg = Object.values(errors).filter(Boolean).join(' ');
+                setLocalToast({ message: msg || 'Could not register plugin.', isError: true });
+            },
         });
     }
 
@@ -107,8 +134,12 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
         }
         setEditingId(p.id);
         setEditSecret('');
-        setEditVoiceId(typeof p.config?.voice_id === 'string' && p.config.voice_id ? p.config.voice_id : 'JBFqnCBsd6RMkjVDRZzb');
-        setEditModelId(typeof p.config?.model_id === 'string' && p.config.model_id ? p.config.model_id : 'eleven_multilingual_v2');
+        setEditVoiceId(
+            typeof p.config?.voice_id === 'string' && p.config.voice_id ? p.config.voice_id : 'JBFqnCBsd6RMkjVDRZzb',
+        );
+        setEditModelId(
+            typeof p.config?.model_id === 'string' && p.config.model_id ? p.config.model_id : 'eleven_multilingual_v2',
+        );
     }
 
     function savePluginEdit(p: PublicPlugin) {
@@ -135,6 +166,11 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
             onSuccess: () => {
                 setEditingId(null);
                 setEditSecret('');
+                setLocalToast({ message: `Saved settings for ${p.name}.` });
+            },
+            onError: (errors) => {
+                const msg = Object.values(errors).filter(Boolean).join(' ');
+                setLocalToast({ message: msg || `Could not update ${p.name}.`, isError: true });
             },
         });
     }
@@ -178,24 +214,26 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
 
     return (
         <StudioLayout activeNav="plugins" localToast={localToast} onClearLocalToast={() => setLocalToast(null)}>
-            <Head title="Open-Source Plugins — CreatorOS" />
+            <Head title="Plugins — CreatorOS" />
 
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                    <h1 className="text-[20px] font-bold tracking-tight">Open-Source Plugins &amp; Render Runners</h1>
+                    <h1 className="text-[20px] font-bold tracking-tight text-ink">
+                        Studio Plugins &amp; Render Runners
+                    </h1>
                     <p className="text-[13px] text-muted">
-                        Extend CreatorOS with HyperFrames / Brag rendering, yt-dlp research, FFmpeg packaging, open
-                        asset search, or any custom HTTP plugin.
+                        Connect video renderers, voiceover engines, transcript importers, and open media search.
                     </p>
                 </div>
             </div>
 
-            {/* Built-in Open-Source Plugin Catalog */}
+            {/* Built-in Plugin Catalog */}
             <section className="mb-6">
-                <h2 className="mb-2.5 text-[14px] font-bold text-ink">1-Click Open-Source Plugin Catalog</h2>
+                <h2 className="mb-2.5 text-[14px] font-bold text-ink">Available Integrations</h2>
                 <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                     {catalog.map((tpl) => {
                         const isInstalled = installedSlugs.has(tpl.slug);
+                        const installKey = `install-${tpl.slug}`;
                         return (
                             <article
                                 key={tpl.slug}
@@ -204,8 +242,8 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                 <div>
                                     <div className="flex items-start justify-between gap-2">
                                         <div>
-                                            <span className="rounded bg-soft-forest px-2 py-0.5 text-[10px] font-semibold uppercase text-forest-dark">
-                                                {CATEGORY_LABELS[tpl.category]}
+                                            <span className="rounded-md bg-soft-forest px-2 py-0.5 text-[11px] font-semibold text-forest-dark">
+                                                {formatPluginCategory(tpl.category)}
                                             </span>
                                             <h3 className="mt-1.5 text-[14px] font-bold text-ink">{tpl.name}</h3>
                                         </div>
@@ -216,35 +254,38 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                 rel="noreferrer"
                                                 className="inline-flex items-center gap-1 text-[11px] font-medium text-muted hover:text-forest"
                                             >
-                                                OSS <ExternalLink className="size-3" />
+                                                Source <ExternalLink className="size-3" />
                                             </a>
                                         )}
                                     </div>
-                                    <p className="mt-1.5 text-[12px] text-ink-secondary">{tpl.description}</p>
+                                    <p className="mt-1.5 text-[12px] leading-relaxed text-ink-secondary">
+                                        {tpl.description}
+                                    </p>
                                     <div className="mt-2.5 flex flex-wrap gap-1">
                                         {tpl.capabilities.map((cap) => (
                                             <span
                                                 key={cap}
-                                                className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-muted"
+                                                className="rounded bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
                                             >
-                                                {cap}
+                                                {formatCapability(cap)}
                                             </span>
                                         ))}
                                     </div>
                                 </div>
 
                                 {canEdit && (
-                                    <div className="mt-4 flex items-center justify-between border-t border-line pt-3">
+                                    <div className="mt-4 flex items-center justify-between gap-2 border-t border-line pt-3">
                                         <span className="truncate font-mono text-[11px] text-muted">
                                             {tpl.default_endpoint}
                                         </span>
                                         <button
                                             type="button"
+                                            disabled={isPending(installKey)}
                                             onClick={() => {
                                                 if (tpl.driver === 'http_webhook') {
                                                     form.setData({
                                                         slug: 'my-custom-plugin',
-                                                        name: 'Custom Open-Source Service',
+                                                        name: 'Custom Studio Service',
                                                         category: tpl.category,
                                                         driver: 'http_webhook',
                                                         endpoint_url: tpl.default_endpoint,
@@ -278,22 +319,28 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                 router.post(
                                                     '/plugins/install-template',
                                                     { slug: tpl.slug },
-                                                    { preserveScroll: true },
+                                                    {
+                                                        preserveScroll: true,
+                                                        ...track(installKey),
+                                                    },
                                                 );
                                             }}
-                                            className={`shrink-0 rounded-lg px-3 py-1.5 text-[12px] font-semibold ${
+                                            className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-semibold disabled:opacity-60 ${
                                                 isInstalled
                                                     ? 'border border-forest/30 bg-soft-forest text-forest-dark hover:bg-forest hover:text-white'
                                                     : 'bg-forest text-white hover:bg-forest-dark'
                                             }`}
                                         >
+                                            {isPending(installKey) && <Loader2 className="size-3.5 animate-spin" />}
                                             {tpl.driver === 'http_webhook' || tpl.driver === 'elevenlabs'
                                                 ? isInstalled
                                                     ? 'Add Another →'
                                                     : 'Configure →'
-                                                : isInstalled
-                                                  ? 'Ensure Enabled'
-                                                  : 'Install'}
+                                                : isPending(installKey)
+                                                  ? 'Enabling…'
+                                                  : isInstalled
+                                                    ? 'Ensure Enabled'
+                                                    : 'Install'}
                                         </button>
                                     </div>
                                 )}
@@ -309,12 +356,52 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                     <h2 className="text-[14px] font-bold text-ink">Installed Plugins ({plugins.length})</h2>
                     {plugins.length === 0 ? (
                         <div className="rounded-2xl border border-dashed border-line-strong bg-surface p-8 text-center text-[13px] text-muted">
-                            No plugins installed yet. Click <strong>Install</strong> on HyperFrames / Brag or yt-dlp
-                            above, or register a custom HTTP plugin on the right.
+                            No plugins installed yet. Install a renderer or voice integration above, or register a
+                            custom service on the right.
                         </div>
                     ) : (
                         plugins.map((p) => {
                             const ping = testResults[p.id];
+                            const healthStatus = !p.is_enabled ? 'inactive' : p.last_health_status;
+                            const voiceId =
+                                typeof p.config?.voice_id === 'string' && p.config.voice_id
+                                    ? p.config.voice_id
+                                    : 'JBFqnCBsd6RMkjVDRZzb';
+                            const modelId =
+                                typeof p.config?.model_id === 'string' && p.config.model_id
+                                    ? p.config.model_id
+                                    : 'eleven_multilingual_v2';
+
+                            const menuItems: OverflowMenuItem[] = [];
+                            if (!p.is_default && p.is_enabled) {
+                                menuItems.push({
+                                    label: 'Set as default',
+                                    icon: <Star className="size-3.5" />,
+                                    onClick: () =>
+                                        router.patch(
+                                            `/plugins/${p.id}`,
+                                            { is_default: true },
+                                            { preserveScroll: true },
+                                        ),
+                                });
+                            }
+                            menuItems.push({
+                                label: p.is_enabled ? 'Disable plugin' : 'Enable plugin',
+                                icon: <Power className="size-3.5" />,
+                                onClick: () =>
+                                    router.patch(
+                                        `/plugins/${p.id}`,
+                                        { is_enabled: !p.is_enabled },
+                                        { preserveScroll: true },
+                                    ),
+                            });
+                            menuItems.push({
+                                label: 'Remove plugin…',
+                                icon: <Trash2 className="size-3.5" />,
+                                tone: 'danger',
+                                onClick: () => setDeleteTarget(p),
+                            });
+
                             return (
                                 <article key={p.id} className="rounded-2xl border border-line bg-surface p-4">
                                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -322,53 +409,38 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <Puzzle className="size-4 text-forest" />
                                                 <h3 className="text-[14px] font-bold text-ink">{p.name}</h3>
-                                                <span className="rounded bg-surface-muted px-2 py-0.5 font-mono text-[11px] text-ink-secondary">
-                                                    {p.driver}
-                                                </span>
                                                 {p.is_default && (
-                                                    <span className="inline-flex items-center gap-1 rounded-full bg-soft-rose px-2 py-0.5 text-[11px] font-semibold text-rose">
-                                                        <Star className="size-3" /> Default
+                                                    <span className="inline-flex items-center gap-1 rounded-md bg-soft-forest px-2 py-0.5 text-[11px] font-semibold text-forest-dark">
+                                                        <Star className="size-3 fill-current" />
+                                                        Default
                                                     </span>
                                                 )}
-                                                <span
-                                                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                                                        !p.is_enabled
-                                                            ? 'bg-surface-muted text-muted'
-                                                            : p.last_health_status === 'ok'
-                                                              ? 'bg-soft-forest text-forest-dark'
-                                                              : p.last_health_status === 'error'
-                                                                ? 'bg-soft-crimson text-crimson'
-                                                                : 'bg-soft-amber text-amber'
-                                                    }`}
-                                                >
-                                                    {!p.is_enabled
-                                                        ? 'Disabled'
-                                                        : p.last_health_status === 'ok'
-                                                          ? 'Healthy'
-                                                          : p.last_health_status === 'error'
-                                                            ? 'Error'
-                                                            : 'Untested'}
-                                                </span>
+                                                <StatusChip status={healthStatus} />
                                             </div>
-                                            <p className="mt-1 truncate font-mono text-[12px] text-muted">
-                                                {p.endpoint_url}
+                                            <p className="mt-1 truncate text-[12px] text-muted">
+                                                <span className="font-medium text-ink-secondary">
+                                                    {formatPluginDriver(p.driver)}
+                                                </span>{' '}
+                                                · <span className="font-mono">{p.endpoint_url}</span>
                                             </p>
                                             {p.driver === 'elevenlabs' && (
                                                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-secondary">
-                                                    <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono">
-                                                        voice: {String(p.config?.voice_id || 'JBFqnCBsd6RMkjVDRZzb')}
+                                                    <span className="rounded bg-surface-muted px-2 py-0.5">
+                                                        Voice: <strong>{resolveVoiceLabel(p.id, voiceId)}</strong>
                                                     </span>
-                                                    <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono">
-                                                        model: {String(p.config?.model_id || 'eleven_multilingual_v2')}
+                                                    <span className="rounded bg-surface-muted px-2 py-0.5">
+                                                        Model: {resolveModelLabel(modelId)}
                                                     </span>
-                                                    <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono">
-                                                        key: {p.secret_hint || (p.has_secret ? 'Configured' : 'Missing')}
+                                                    <span className="rounded bg-surface-muted px-2 py-0.5 font-mono">
+                                                        Key:{' '}
+                                                        {p.secret_hint || (p.has_secret ? 'Configured' : 'Missing')}
                                                     </span>
                                                 </div>
                                             )}
                                             {ping && (
                                                 <p
-                                                    className={`mt-1 text-[12px] font-medium ${
+                                                    role={ping.ok ? 'status' : 'alert'}
+                                                    className={`mt-1.5 text-[12px] font-medium ${
                                                         ping.ok ? 'text-forest-dark' : 'text-crimson'
                                                     }`}
                                                 >
@@ -376,17 +448,19 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                 </p>
                                             )}
                                             {!ping && p.last_health_error && (
-                                                <p className="mt-1 text-[12px] text-crimson">{p.last_health_error}</p>
+                                                <p role="alert" className="mt-1.5 text-[12px] text-crimson">
+                                                    {p.last_health_error}
+                                                </p>
                                             )}
                                         </div>
 
                                         {canEdit && (
-                                            <div className="flex flex-wrap items-center gap-1.5">
+                                            <div className="flex items-center gap-1.5">
                                                 {p.driver === 'elevenlabs' && (
                                                     <button
                                                         type="button"
                                                         onClick={() => openEdit(p)}
-                                                        className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-semibold text-ink-secondary hover:bg-surface-subtle hover:text-ink"
+                                                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-semibold text-ink-secondary hover:bg-surface-subtle hover:text-ink max-sm:min-h-11"
                                                     >
                                                         <Settings2 className="size-3.5" />
                                                         {editingId === p.id ? 'Close' : 'Configure'}
@@ -396,70 +470,39 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                     type="button"
                                                     disabled={testingId === p.id}
                                                     onClick={() => void runHealthTest(p)}
-                                                    className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-semibold text-ink-secondary hover:bg-surface-subtle hover:text-ink disabled:opacity-50"
+                                                    className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-semibold text-ink-secondary hover:bg-surface-subtle hover:text-ink disabled:opacity-50 max-sm:min-h-11"
                                                 >
-                                                    <Zap className="size-3.5" />
+                                                    {testingId === p.id ? (
+                                                        <Loader2 className="size-3.5 animate-spin" />
+                                                    ) : (
+                                                        <Zap className="size-3.5 text-forest" />
+                                                    )}
                                                     {testingId === p.id ? 'Testing…' : 'Test'}
                                                 </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                        router.patch(
-                                                            `/plugins/${p.id}`,
-                                                            { is_enabled: !p.is_enabled },
-                                                            { preserveScroll: true },
-                                                        )
-                                                    }
-                                                    className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle"
-                                                >
-                                                    <Power className="size-3.5" />
-                                                    {p.is_enabled ? 'Disable' : 'Enable'}
-                                                </button>
-                                                {!p.is_default && p.is_enabled && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() =>
-                                                            router.patch(
-                                                                `/plugins/${p.id}`,
-                                                                { is_default: true },
-                                                                { preserveScroll: true },
-                                                            )
-                                                        }
-                                                        className="rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle"
-                                                    >
-                                                        Make default
-                                                    </button>
-                                                )}
-                                                <button
-                                                    type="button"
-                                                    aria-label={`Delete ${p.name}`}
-                                                    onClick={() => {
-                                                        if (confirm(`Remove plugin "${p.name}"?`)) {
-                                                            router.delete(`/plugins/${p.id}`, { preserveScroll: true });
-                                                        }
-                                                    }}
-                                                    className="rounded-lg border border-crimson/25 p-1.5 text-crimson hover:bg-soft-crimson"
-                                                >
-                                                    <Trash2 className="size-3.5" />
-                                                </button>
+                                                <OverflowMenu label={`More actions for ${p.name}`} items={menuItems} />
                                             </div>
                                         )}
                                     </div>
+
                                     {canEdit && editingId === p.id && p.driver === 'elevenlabs' && (
-                                        <div className="mt-3 space-y-2.5 border-t border-line pt-3">
-                                            <div className="grid gap-2.5 sm:grid-cols-2">
+                                        <div className="mt-3 space-y-3 border-t border-line pt-3">
+                                            <div className="grid gap-3 sm:grid-cols-2">
                                                 <div>
-                                                    <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
+                                                    <label
+                                                        htmlFor={`el-voice-${p.id}`}
+                                                        className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                    >
                                                         Voice ID
                                                     </label>
                                                     <input
+                                                        id={`el-voice-${p.id}`}
                                                         value={editVoiceId}
                                                         onChange={(e) => setEditVoiceId(e.target.value)}
                                                         placeholder="JBFqnCBsd6RMkjVDRZzb"
                                                         className="w-full rounded-lg border border-line-strong px-2.5 py-1.5 font-mono text-[12px]"
                                                     />
                                                     <select
-                                                        aria-label="Preset ElevenLabs voice"
+                                                        aria-label="Pick ElevenLabs voice preset"
                                                         value=""
                                                         onChange={(e) => {
                                                             if (e.target.value) setEditVoiceId(e.target.value);
@@ -469,7 +512,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                         <option value="">
                                                             {discoveredVoices[p.id]?.length
                                                                 ? 'Pick from your ElevenLabs account voices…'
-                                                                : 'Or pick a popular ElevenLabs preset…'}
+                                                                : 'Or pick a popular voice preset…'}
                                                         </option>
                                                         {(discoveredVoices[p.id] || []).map((v) => (
                                                             <option key={v.voice_id} value={v.voice_id}>
@@ -484,10 +527,14 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                     </select>
                                                 </div>
                                                 <div>
-                                                    <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
-                                                        Model ID
+                                                    <label
+                                                        htmlFor={`el-model-${p.id}`}
+                                                        className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                    >
+                                                        Voice model
                                                     </label>
                                                     <select
+                                                        id={`el-model-${p.id}`}
                                                         value={editModelId}
                                                         onChange={(e) => setEditModelId(e.target.value)}
                                                         className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
@@ -501,10 +548,14 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                 </div>
                                             </div>
                                             <div>
-                                                <label className="mb-1 block text-[11px] font-semibold text-ink-secondary">
-                                                    Update API Key (leave blank to keep existing)
+                                                <label
+                                                    htmlFor={`el-secret-${p.id}`}
+                                                    className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                >
+                                                    Update API key (leave blank to keep existing)
                                                 </label>
                                                 <input
+                                                    id={`el-secret-${p.id}`}
                                                     type="password"
                                                     value={editSecret}
                                                     onChange={(e) => setEditSecret(e.target.value)}
@@ -516,7 +567,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                 <button
                                                     type="button"
                                                     onClick={() => setEditingId(null)}
-                                                    className="rounded-lg border border-line px-3 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle"
+                                                    className="min-h-9 rounded-lg border border-line px-3 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle"
                                                 >
                                                     Cancel
                                                 </button>
@@ -524,9 +575,10 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                     type="button"
                                                     disabled={savingEdit}
                                                     onClick={() => savePluginEdit(p)}
-                                                    className="rounded-lg bg-forest px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-forest-dark disabled:opacity-50"
+                                                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-forest px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-forest-dark disabled:opacity-50"
                                                 >
-                                                    {savingEdit ? 'Saving…' : 'Save ElevenLabs Settings'}
+                                                    {savingEdit && <Loader2 className="size-3.5 animate-spin" />}
+                                                    {savingEdit ? 'Saving…' : 'Save ElevenLabs settings'}
                                                 </button>
                                             </div>
                                         </div>
@@ -537,14 +589,13 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                     )}
                 </section>
 
-                {/* Custom HTTP Plugin Form */}
+                {/* Register Custom Service Form */}
                 {canEdit && (
                     <section className="h-fit rounded-2xl border border-line bg-surface p-5">
-                        <h2 className="mb-3 text-[15px] font-bold">Register Custom Open-Source Plugin</h2>
-                        <p className="mb-3 text-[12px] text-muted">
-                            Any HTTP service implementing <code className="font-mono">GET /health</code> &amp;{' '}
-                            <code className="font-mono">POST /execute</code> (Kokoro TTS, WhisperX, Remotion, or n8n
-                            sub-workflows).
+                        <h2 className="mb-2 text-[15px] font-bold text-ink">Register Custom Service</h2>
+                        <p className="mb-3.5 text-[12px] text-muted">
+                            Connect any compatible local or remote media service (Kokoro TTS, WhisperX, Remotion, or n8n
+                            workflows).
                         </p>
                         <form onSubmit={handleCreate} className="space-y-3">
                             <div className="grid gap-3 sm:grid-cols-2">
@@ -553,7 +604,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                         htmlFor="pl-slug"
                                         className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                                     >
-                                        Slug
+                                        Identifier slug
                                     </label>
                                     <input
                                         id="pl-slug"
@@ -563,6 +614,11 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                         placeholder="kokoro-tts"
                                         className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px]"
                                     />
+                                    {form.errors.slug && (
+                                        <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                            {form.errors.slug}
+                                        </p>
+                                    )}
                                 </div>
                                 <div>
                                     <label
@@ -576,9 +632,14 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                         required
                                         value={form.data.name}
                                         onChange={(e) => form.setData('name', e.target.value)}
-                                        placeholder="Kokoro Local TTS"
+                                        placeholder="Kokoro Local Voice"
                                         className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px]"
                                     />
+                                    {form.errors.name && (
+                                        <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                            {form.errors.name}
+                                        </p>
+                                    )}
                                 </div>
                             </div>
 
@@ -588,7 +649,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                         htmlFor="pl-cat"
                                         className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                                     >
-                                        Hook category
+                                        Category
                                     </label>
                                     <select
                                         id="pl-cat"
@@ -596,19 +657,24 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                         onChange={(e) => form.setData('category', e.target.value as PluginCategory)}
                                         className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[12px]"
                                     >
-                                        {(Object.keys(CATEGORY_LABELS) as PluginCategory[]).map((cat) => (
+                                        {PLUGIN_CATEGORIES.map((cat) => (
                                             <option key={cat} value={cat}>
-                                                {CATEGORY_LABELS[cat]}
+                                                {formatPluginCategory(cat)}
                                             </option>
                                         ))}
                                     </select>
+                                    {form.errors.category && (
+                                        <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                            {form.errors.category}
+                                        </p>
+                                    )}
                                 </div>
                                 <div>
                                     <label
                                         htmlFor="pl-drv"
                                         className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                                     >
-                                        Driver
+                                        Integration type
                                     </label>
                                     <select
                                         id="pl-drv"
@@ -629,13 +695,18 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                         }}
                                         className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[12px]"
                                     >
-                                        <option value="http_webhook">Custom HTTP Webhook</option>
-                                        <option value="elevenlabs">ElevenLabs Neural Voice</option>
-                                        <option value="hyperframes_brag">HyperFrames / Brag</option>
-                                        <option value="yt_dlp">yt-dlp Research</option>
+                                        <option value="http_webhook">Custom Webhook</option>
+                                        <option value="elevenlabs">ElevenLabs Voice</option>
+                                        <option value="hyperframes_brag">HyperFrames Studio</option>
+                                        <option value="yt_dlp">YouTube Transcripts</option>
                                         <option value="ffmpeg">FFmpeg Packager</option>
-                                        <option value="open_assets">Open Assets Finder</option>
+                                        <option value="open_assets">Open Media Search</option>
                                     </select>
+                                    {form.errors.driver && (
+                                        <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                            {form.errors.driver}
+                                        </p>
+                                    )}
                                 </div>
                             </div>
 
@@ -644,14 +715,14 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     htmlFor="pl-url"
                                     className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                                 >
-                                    Endpoint URL
+                                    Service URL
                                 </label>
                                 <input
                                     id="pl-url"
                                     required
                                     value={form.data.endpoint_url}
                                     onChange={(e) => form.setData('endpoint_url', e.target.value)}
-                                    placeholder="http://host.docker.internal:9200"
+                                    placeholder="http://localhost:9200"
                                     className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px]"
                                 />
                                 {form.errors.endpoint_url && (
@@ -667,8 +738,8 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                                 >
                                     {form.data.driver === 'elevenlabs'
-                                        ? 'ElevenLabs API Key (xi-api-key)'
-                                        : 'Bearer / HMAC Secret or API Key (optional)'}
+                                        ? 'ElevenLabs API key'
+                                        : 'Signing secret or API key (optional)'}
                                 </label>
                                 <input
                                     id="pl-secret"
@@ -677,7 +748,9 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     value={form.data.secret}
                                     onChange={(e) => form.setData('secret', e.target.value)}
                                     placeholder={
-                                        form.data.driver === 'elevenlabs' ? 'sk_… (Encrypted via APP_KEY)' : 'Encrypted via APP_KEY'
+                                        form.data.driver === 'elevenlabs'
+                                            ? 'sk_… (encrypted at rest)'
+                                            : 'Encrypted at rest'
                                     }
                                     className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px]"
                                 />
@@ -735,7 +808,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                             htmlFor="pl-el-model"
                                             className="mb-1 block text-[12px] font-semibold text-ink-secondary"
                                         >
-                                            Model
+                                            Voice model
                                         </label>
                                         <select
                                             id="pl-el-model"
@@ -765,7 +838,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     onChange={(e) => form.setData('is_default', e.target.checked)}
                                     className="size-4 rounded accent-forest"
                                 />
-                                <span>Set as default for this hook category</span>
+                                <span>Set as default for this category</span>
                             </label>
 
                             <button
@@ -773,8 +846,12 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                 disabled={form.processing}
                                 className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-forest px-4 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
                             >
-                                <Plus className="size-4" />
-                                <span>{form.processing ? 'Saving…' : 'Register Plugin'}</span>
+                                {form.processing ? (
+                                    <Loader2 className="size-4 animate-spin" />
+                                ) : (
+                                    <Plus className="size-4" />
+                                )}
+                                <span>{form.processing ? 'Saving…' : 'Register plugin'}</span>
                             </button>
                         </form>
                     </section>
@@ -786,23 +863,35 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                         <Activity className="size-4 text-forest" />
-                        <h2 className="text-[14px] font-bold">Plugin &amp; n8n Webhook Logs</h2>
+                        <h2 className="text-[14px] font-bold text-ink">Plugin &amp; Webhook Activity</h2>
                     </div>
-                    <div className="flex gap-1 rounded-lg bg-surface-muted p-1 text-[12px] font-semibold">
+                    <div
+                        role="tablist"
+                        aria-label="Plugin activity logs"
+                        className="flex gap-1 rounded-lg bg-surface-muted p-1 text-[12px] font-semibold"
+                    >
                         <button
                             type="button"
+                            role="tab"
+                            aria-selected={telemetryTab === 'executions'}
                             onClick={() => setTelemetryTab('executions')}
-                            className={`rounded-md px-2.5 py-1 ${
-                                telemetryTab === 'executions' ? 'bg-surface text-ink shadow-2xs' : 'text-muted'
+                            className={`rounded-md px-2.5 py-1 transition ${
+                                telemetryTab === 'executions'
+                                    ? 'bg-surface text-ink shadow-2xs'
+                                    : 'text-muted hover:text-ink'
                             }`}
                         >
                             Plugin Runs ({executions.length})
                         </button>
                         <button
                             type="button"
+                            role="tab"
+                            aria-selected={telemetryTab === 'webhooks'}
                             onClick={() => setTelemetryTab('webhooks')}
-                            className={`rounded-md px-2.5 py-1 ${
-                                telemetryTab === 'webhooks' ? 'bg-surface text-ink shadow-2xs' : 'text-muted'
+                            className={`rounded-md px-2.5 py-1 transition ${
+                                telemetryTab === 'webhooks'
+                                    ? 'bg-surface text-ink shadow-2xs'
+                                    : 'text-muted hover:text-ink'
                             }`}
                         >
                             n8n Webhooks ({deliveries.length})
@@ -811,7 +900,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                 </div>
 
                 {telemetryTab === 'executions' ? (
-                    <div className="overflow-x-auto">
+                    <div role="tabpanel" className="overflow-x-auto">
                         <table className="w-full text-left text-[12px]">
                             <thead className="border-b border-line text-[11px] uppercase text-muted">
                                 <tr>
@@ -819,26 +908,36 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     <th className="py-2 pr-3">Hook</th>
                                     <th className="py-2 pr-3">Status</th>
                                     <th className="py-2 pr-3">Duration</th>
+                                    <th className="py-2 pr-3">Started</th>
                                     <th className="py-2">Summary / Error</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-line">
                                 {executions.length === 0 ? (
                                     <tr>
-                                        <td colSpan={5} className="py-4 text-center text-muted">
+                                        <td colSpan={6} className="py-6 text-center text-muted">
                                             No plugin executions recorded yet.
                                         </td>
                                     </tr>
                                 ) : (
                                     executions.map((ex) => (
                                         <tr key={ex.id}>
-                                            <td className="py-2 pr-3 font-medium text-ink">{ex.plugin_name}</td>
-                                            <td className="py-2 pr-3 font-mono text-muted">{ex.hook}</td>
-                                            <td className="py-2 pr-3 font-mono">{ex.status}</td>
-                                            <td className="py-2 pr-3 font-mono tabular-nums">
+                                            <td className="py-2.5 pr-3 font-medium text-ink">{ex.plugin_name}</td>
+                                            <td className="py-2.5 pr-3 font-mono text-muted">{ex.hook}</td>
+                                            <td className="py-2.5 pr-3">
+                                                <StatusChip status={ex.status} />
+                                            </td>
+                                            <td className="py-2.5 pr-3 font-mono tabular-nums">
                                                 {ex.duration_ms != null ? `${ex.duration_ms}ms` : '—'}
                                             </td>
-                                            <td className="py-2 text-ink-secondary">
+                                            <td className="py-2.5 pr-3 font-mono text-muted" title={ex.started_at}>
+                                                {formatRelativeTime(ex.started_at)}
+                                            </td>
+                                            <td
+                                                className={`py-2.5 ${
+                                                    ex.error_message ? 'text-crimson' : 'text-ink-secondary'
+                                                }`}
+                                            >
                                                 {ex.error_message || ex.input_summary || '—'}
                                             </td>
                                         </tr>
@@ -848,7 +947,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                         </table>
                     </div>
                 ) : (
-                    <div className="overflow-x-auto">
+                    <div role="tabpanel" className="overflow-x-auto">
                         <table className="w-full text-left text-[12px]">
                             <thead className="border-b border-line text-[11px] uppercase text-muted">
                                 <tr>
@@ -856,26 +955,36 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     <th className="py-2 pr-3">Target</th>
                                     <th className="py-2 pr-3">Status</th>
                                     <th className="py-2 pr-3">HTTP</th>
+                                    <th className="py-2 pr-3">Time</th>
                                     <th className="py-2">Error</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-line">
                                 {deliveries.length === 0 ? (
                                     <tr>
-                                        <td colSpan={5} className="py-4 text-center text-muted">
+                                        <td colSpan={6} className="py-6 text-center text-muted">
                                             No n8n webhook deliveries recorded yet.
                                         </td>
                                     </tr>
                                 ) : (
                                     deliveries.map((d) => (
                                         <tr key={d.id}>
-                                            <td className="py-2 pr-3 font-mono font-medium text-ink">{d.event_name}</td>
-                                            <td className="max-w-[260px] truncate py-2 pr-3 font-mono text-muted">
+                                            <td className="py-2.5 pr-3 font-mono font-medium text-ink">
+                                                {d.event_name}
+                                            </td>
+                                            <td className="max-w-[260px] truncate py-2.5 pr-3 font-mono text-muted">
                                                 {d.target_url}
                                             </td>
-                                            <td className="py-2 pr-3 font-mono">{d.status}</td>
-                                            <td className="py-2 pr-3 font-mono">{d.response_status ?? '—'}</td>
-                                            <td className="py-2 text-crimson">{d.error_message || '—'}</td>
+                                            <td className="py-2.5 pr-3">
+                                                <StatusChip status={d.status} />
+                                            </td>
+                                            <td className="py-2.5 pr-3 font-mono tabular-nums">
+                                                {d.response_status ?? '—'}
+                                            </td>
+                                            <td className="py-2.5 pr-3 font-mono text-muted" title={d.created_at}>
+                                                {formatRelativeTime(d.created_at)}
+                                            </td>
+                                            <td className="py-2.5 text-crimson">{d.error_message || '—'}</td>
                                         </tr>
                                     ))
                                 )}
@@ -884,6 +993,29 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                     </div>
                 )}
             </section>
+
+            <ConfirmDialog
+                open={Boolean(deleteTarget)}
+                tone="danger"
+                title={deleteTarget ? `Remove plugin "${deleteTarget.name}"?` : 'Remove plugin?'}
+                description="Removing this plugin deletes its stored configuration and secret. Rendering or automation jobs relying on it will no longer run until reinstalled."
+                confirmLabel={isPending('delete-plugin') ? 'Removing…' : 'Remove plugin'}
+                loading={isPending('delete-plugin')}
+                onCancel={() => setDeleteTarget(null)}
+                onConfirm={() => {
+                    if (!deleteTarget) return;
+                    const id = deleteTarget.id;
+                    const name = deleteTarget.name;
+                    router.delete(`/plugins/${id}`, {
+                        preserveScroll: true,
+                        ...track('delete-plugin', {
+                            onFinish: () => setDeleteTarget(null),
+                        }),
+                        onSuccess: () => setLocalToast({ message: `Removed ${name}.` }),
+                        onError: () => setLocalToast({ message: `Could not remove ${name}.`, isError: true }),
+                    });
+                }}
+            />
         </StudioLayout>
     );
 }

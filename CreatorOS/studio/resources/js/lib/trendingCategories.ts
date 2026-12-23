@@ -21,8 +21,7 @@ export const FALLBACK_TRENDING_CATEGORIES: TrendingCategory[] = [
         label: 'Jokes',
         niche: 'Comedy, sharp jokes, and relatable humor shorts',
         audience: 'English-speaking comedy fans',
-        style_guide:
-            'Tight setup-punchline pacing, relatable everyday hooks, clean witty tone, strong visual timing.',
+        style_guide: 'Tight setup-punchline pacing, relatable everyday hooks, clean witty tone, strong visual timing.',
         suggested_name: 'Daily Punchline',
     },
     {

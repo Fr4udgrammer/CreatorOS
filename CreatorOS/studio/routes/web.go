@@ -61,6 +61,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 	authed.Post("/providers/{provider}/test", providers.Test)
 
 	authed.Get("/topics/trending", topics.Trending)
+	authed.Post("/topics", topics.Store)
+	authed.Patch("/topics/{topic}", topics.Update)
 	authed.Post("/topics/generate", topics.Generate).
 		Middleware(middleware.ThrottlePerMinute(30).WithBucket("ai-web"))
 	authed.Post("/topics/batch", topics.Batch)
@@ -86,12 +88,14 @@ func Web(route *routing.Router, cfg *config.Config) {
 	authed.Post("/video-projects/{project}/plan", production.GeneratePlan).
 		Middleware(middleware.ThrottlePerMinute(30).WithBucket("ai-web"))
 	authed.Post("/video-projects/{project}/assets", production.AddAsset)
+	authed.Post("/video-projects/{project}/assets/verify-all", production.VerifyAllAssets)
 	authed.Post("/video-projects/{project}/qc", production.RunQC)
 	authed.Get("/video-projects/{project}/manifest", production.ExportManifest)
 	authed.Post("/video-projects/{project}/render", plugins.RenderProject)
 	authed.Get("/video-projects/{project}/media", plugins.ServeMedia)
 	authed.Post("/video-projects/{project}/publish-youtube", youtube.PublishProject)
 
+	authed.Patch("/assets/{asset}", production.UpdateAsset)
 	authed.Post("/assets/{asset}/verify-license", production.VerifyAsset)
 	authed.Post("/assets/{asset}/reject-license", production.RejectAsset)
 	authed.Post("/assets/{asset}/reopen-license", production.ReopenAsset)

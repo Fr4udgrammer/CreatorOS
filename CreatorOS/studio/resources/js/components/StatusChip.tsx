@@ -25,6 +25,18 @@ const LABELS: Record<string, string> = {
     succeeded: 'Succeeded',
     failed: 'Failed',
     cancelled: 'Cancelled',
+    ok: 'Healthy',
+    healthy: 'Healthy',
+    error: 'Error',
+    unknown: 'Untested',
+    delivered: 'Delivered',
+    sent: 'Delivered',
+    uploaded: 'Uploaded',
+    synced: 'Synced',
+    pending: 'Pending',
+    active: 'Active',
+    inactive: 'Inactive',
+    revoked: 'Revoked',
 };
 
 const STYLES: Record<string, string> = {
@@ -41,6 +53,8 @@ const STYLES: Record<string, string> = {
     planning: 'bg-surface-muted text-ink-secondary',
     assets_pending: 'bg-soft-amber text-amber',
     ready_to_render: 'bg-soft-forest text-forest-dark',
+    rendering: 'bg-soft-indigo text-indigo',
+    draft_rendered: 'bg-soft-ocean text-ocean',
     qc_passed: 'bg-soft-forest text-forest-dark',
     qc_failed: 'bg-soft-crimson text-crimson',
     needs_review: 'bg-soft-amber text-amber',
@@ -52,13 +66,30 @@ const STYLES: Record<string, string> = {
     succeeded: 'bg-soft-forest text-forest-dark',
     failed: 'bg-soft-crimson text-crimson',
     cancelled: 'bg-surface-muted text-muted',
+    ok: 'bg-soft-forest text-forest-dark',
+    healthy: 'bg-soft-forest text-forest-dark',
+    error: 'bg-soft-crimson text-crimson',
+    unknown: 'bg-soft-amber text-amber',
+    delivered: 'bg-soft-forest text-forest-dark',
+    sent: 'bg-soft-forest text-forest-dark',
+    uploaded: 'bg-soft-forest text-forest-dark',
+    synced: 'bg-soft-ocean text-ocean',
+    pending: 'bg-soft-amber text-amber',
+    active: 'bg-soft-forest text-forest-dark',
+    inactive: 'bg-soft-crimson text-crimson',
+    revoked: 'bg-soft-crimson text-crimson',
 };
 
+const PULSING_STATUSES = new Set(['rendering', 'running', 'researching']);
+
 export function StatusChip({ status }: { status: string }) {
-    const label = LABELS[status] ?? status;
-    const style = STYLES[status] ?? 'bg-surface-muted text-ink-secondary';
+    const normalized = status.toLowerCase();
+    const label = LABELS[normalized] ?? status;
+    const style = STYLES[normalized] ?? 'bg-surface-muted text-ink-secondary';
+    const pulsing = PULSING_STATUSES.has(normalized);
     return (
-        <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${style}`}>
+        <span className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-semibold ${style}`}>
+            {pulsing && <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-current" />}
             {label}
         </span>
     );

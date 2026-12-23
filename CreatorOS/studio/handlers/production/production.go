@@ -118,6 +118,27 @@ func AddAsset(r *web.Request) *web.Response {
 	return web.Back()
 }
 
+func UpdateAsset(r *web.Request) *web.Response {
+	if _, _, err := updateAsset(r); err != nil {
+		return web.Fail(err)
+	}
+	inertia.Flash(r, "status", "Asset source updated.")
+	return web.Back()
+}
+
+func VerifyAllAssets(r *web.Request) *web.Response {
+	count, _, err := verifyAllProjectAssets(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if count == 0 {
+		inertia.Flash(r, "status", "No pending assets needed verification.")
+	} else {
+		inertia.Flash(r, "status", "Verified all pending scene assets.")
+	}
+	return web.Back()
+}
+
 func AddAssetAPI(r *web.Request) *web.Response {
 	asset, status, err := createAsset(r)
 	if err != nil {
@@ -538,6 +559,138 @@ func createAsset(r *web.Request) (models.Asset, models.ProjectStatus, error) {
 		RequestID:  audit.PtrString(r.Header.Get("X-Request-ID")),
 	})
 	return asset, projectStatus, nil
+}
+
+func updateAsset(r *web.Request) (models.Asset, models.ProjectStatus, error) {
+	if err := auth.Authorize(r, models.RequireEditor()); err != nil {
+		return models.Asset{}, "", err
+	}
+	assetID, err := uuid.Parse(r.PathValue("asset"))
+	if err != nil {
+		return models.Asset{}, "", &web.Error{Status: http.StatusNotFound, Message: "Asset not found"}
+	}
+	form, err := r.Validate[AssetInput]()
+	if err != nil {
+		return models.Asset{}, "", err
+	}
+	user := models.CurrentUser(r)
+	asset, err := model.Query[models.Asset]().WhereEq("id", assetID).WhereEq("tenant_id", user.TenantID).First(r)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return models.Asset{}, "", &web.Error{Status: http.StatusNotFound, Message: "Asset not found"}
+		}
+		return models.Asset{}, "", err
+	}
+	project, err := model.Query[models.VideoProject]().WhereEq("id", asset.ProjectID).WhereEq("tenant_id", user.TenantID).First(r)
+	if err != nil {
+		return models.Asset{}, "", err
+	}
+	if project.Status != models.ProjectPlanning &&
+		project.Status != models.ProjectAssetsPending &&
+		project.Status != models.ProjectReadyToRender {
+		return models.Asset{}, "", &web.Error{Status: http.StatusConflict, Message: "Assets cannot be edited after rendering starts"}
+	}
+	if len(project.ShotPlan.V) > 0 && form.SceneNumber > len(project.ShotPlan.V) {
+		return models.Asset{}, "", &web.Error{Status: http.StatusUnprocessableEntity, Message: "Scene number is outside this shot plan"}
+	}
+
+	cleanedURL, _ := ssrf.ValidatePublicHTTPURL(form.SourceURL)
+	trimmedLicense := strings.TrimSpace(form.LicenseName)
+	vals := db.Values{
+		"scene_number":       form.SceneNumber,
+		"asset_type":         form.AssetType,
+		"source_url":         cleanedURL,
+		"creator":            strings.TrimSpace(form.Creator),
+		"license_name":       trimmedLicense,
+		"attribution":        strings.TrimSpace(form.Attribution),
+		"license_expires_at": form.LicenseExpiresAt,
+		"notes":              strings.TrimSpace(form.Notes),
+	}
+	if cleanedURL != asset.SourceURL || trimmedLicense != asset.LicenseName {
+		vals["license_status"] = models.LicenseNeedsReview
+		vals["license_checked_by"] = nil
+		vals["license_checked_at"] = nil
+	}
+	if err := model.Update(r, &asset, vals); err != nil {
+		return models.Asset{}, "", err
+	}
+	updated, err := model.Query[models.Asset]().WhereEq("id", assetID).WhereEq("tenant_id", user.TenantID).First(r)
+	if err != nil {
+		return models.Asset{}, "", err
+	}
+	projectStatus, err := actions.SyncProjectReadiness(r, user.TenantID, asset.ProjectID)
+	if err != nil {
+		return models.Asset{}, "", err
+	}
+
+	act := audit.ActorFromContext(r, user)
+	entType := "asset"
+	entID := assetID.String()
+	_ = audit.Record(r, audit.Entry{
+		TenantID:   user.TenantID,
+		ActorType:  act.Type,
+		ActorID:    &act.ID,
+		ActorLabel: act.Label,
+		Action:     "asset.updated",
+		EntityType: &entType,
+		EntityID:   &entID,
+		IPAddress:  audit.PtrString(r.IP()),
+		RequestID:  audit.PtrString(r.Header.Get("X-Request-ID")),
+	})
+	return updated, projectStatus, nil
+}
+
+func verifyAllProjectAssets(r *web.Request) (int64, models.ProjectStatus, error) {
+	if err := auth.Authorize(r, models.RequireReviewer()); err != nil {
+		return 0, "", err
+	}
+	projectID, err := uuid.Parse(r.PathValue("project"))
+	if err != nil {
+		return 0, "", &web.Error{Status: http.StatusNotFound, Message: "Production project not found"}
+	}
+	user := models.CurrentUser(r)
+	if _, err := model.Query[models.VideoProject]().WhereEq("id", projectID).WhereEq("tenant_id", user.TenantID).First(r); err != nil {
+		if db.IsNotFound(err) {
+			return 0, "", &web.Error{Status: http.StatusNotFound, Message: "Production project not found"}
+		}
+		return 0, "", err
+	}
+
+	act := audit.ActorFromContext(r, user)
+	now := date.Now(r)
+	res, err := db.Exec(r, `
+UPDATE assets
+SET license_status = 'verified',
+    license_checked_by = ?,
+    license_checked_at = ?
+WHERE project_id = ? AND tenant_id = ? AND license_status = 'needs_review'
+`, act.Label, now, projectID, user.TenantID)
+	if err != nil {
+		return 0, "", err
+	}
+	affected, _ := res.RowsAffected()
+
+	projectStatus, err := actions.SyncProjectReadiness(r, user.TenantID, projectID)
+	if err != nil {
+		return 0, "", err
+	}
+	if affected > 0 {
+		entType := "video_project"
+		entID := projectID.String()
+		_ = audit.Record(r, audit.Entry{
+			TenantID:   user.TenantID,
+			ActorType:  act.Type,
+			ActorID:    &act.ID,
+			ActorLabel: act.Label,
+			Action:     "asset.license_verified_bulk",
+			EntityType: &entType,
+			EntityID:   &entID,
+			Metadata:   map[string]any{"count": affected},
+			IPAddress:  audit.PtrString(r.IP()),
+			RequestID:  audit.PtrString(r.Header.Get("X-Request-ID")),
+		})
+	}
+	return affected, projectStatus, nil
 }
 
 func verifyAssetLicense(r *web.Request) (models.Asset, models.ProjectStatus, error) {

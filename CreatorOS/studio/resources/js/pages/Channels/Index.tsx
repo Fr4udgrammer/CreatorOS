@@ -1,8 +1,11 @@
 import { Head, router, useForm, usePage } from '@inertiajs/react';
-import { ExternalLink, Layers, Pencil, Plus, RefreshCw, TrendingUp, Video } from 'lucide-react';
-import { type FormEvent, useCallback, useState } from 'react';
+import { Check, ExternalLink, Layers, Loader2, Pencil, Plus, RefreshCw, TrendingUp, Video } from 'lucide-react';
+import { type FormEvent, useCallback, useRef, useState } from 'react';
+import { HelpTip } from '../../components/HelpTip';
+import { StatusChip } from '../../components/StatusChip';
 import StudioLayout from '../../layouts/StudioLayout';
 import { FALLBACK_TRENDING_CATEGORIES } from '../../lib/trendingCategories';
+import { useActionPending } from '../../lib/useActionPending';
 import type {
     Channel,
     PublicYouTubeBinding,
@@ -26,16 +29,21 @@ export default function ChannelsIndex(props: Props) {
     const youtube_videos = props.youtube_videos ?? [];
     const user = usePage<SharedPageProps>().props.auth.user;
     const canEdit = user?.role === 'admin' || user?.role === 'editor';
+    const { isPending, track } = useActionPending();
+
     const [editingId, setEditingId] = useState<string | null>(null);
     const [ytChannelId, setYtChannelId] = useState<string | null>(null);
     const [categories, setCategories] = useState<TrendingCategory[]>(
         FALLBACK_TRENDING_CATEGORIES.filter((c) => c.slug !== 'all'),
     );
-    const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
+    const [selectedPreset, setSelectedPreset] = useState<string>('');
     const [autoFilledName, setAutoFilledName] = useState<string>('');
     const [trendingPreview, setTrendingPreview] = useState<TrendingSuggestion[]>([]);
     const [loadingTrends, setLoadingTrends] = useState<boolean>(false);
     const [trendsError, setTrendsError] = useState<string | null>(null);
+
+    const channelFormRef = useRef<HTMLElement | null>(null);
+    const channelNameInputRef = useRef<HTMLInputElement | null>(null);
 
     const ytForm = useForm<{
         youtube_channel_id: string;
@@ -51,8 +59,8 @@ export default function ChannelsIndex(props: Props) {
         youtube_channel_id: '',
         youtube_handle: '',
         default_privacy: 'private',
-        n8n_publish_webhook_url: 'http://n8n:5678/webhook/creatoros-youtube-publish',
-        n8n_sync_webhook_url: 'http://n8n:5678/webhook/creatoros-youtube-sync',
+        n8n_publish_webhook_url: '',
+        n8n_sync_webhook_url: '',
         n8n_event_webhook_url: '',
         webhook_secret: '',
         sync_enabled: false,
@@ -62,13 +70,13 @@ export default function ChannelsIndex(props: Props) {
     function openYouTubeConfig(ch: Channel) {
         const existing = youtube_bindings.find((b) => b.channel_id === ch.id);
         setYtChannelId(ch.id);
+        ytForm.clearErrors();
         ytForm.setData({
             youtube_channel_id: existing?.youtube_channel_id ?? '',
             youtube_handle: existing?.youtube_handle ?? '',
             default_privacy: existing?.default_privacy ?? 'private',
-            n8n_publish_webhook_url:
-                existing?.n8n_publish_webhook_url || 'http://n8n:5678/webhook/creatoros-youtube-publish',
-            n8n_sync_webhook_url: existing?.n8n_sync_webhook_url || 'http://n8n:5678/webhook/creatoros-youtube-sync',
+            n8n_publish_webhook_url: existing?.n8n_publish_webhook_url ?? '',
+            n8n_sync_webhook_url: existing?.n8n_sync_webhook_url ?? '',
             n8n_event_webhook_url: existing?.n8n_event_webhook_url ?? '',
             webhook_secret: '',
             sync_enabled: existing?.sync_enabled ?? false,
@@ -94,6 +102,10 @@ export default function ChannelsIndex(props: Props) {
     });
 
     const loadCategoryTrends = useCallback(async (slug: string, forceRefresh = false) => {
+        if (!slug) {
+            setTrendingPreview([]);
+            return;
+        }
         setLoadingTrends(true);
         setTrendsError(null);
         try {
@@ -119,8 +131,15 @@ export default function ChannelsIndex(props: Props) {
         }
     }, []);
 
-    function applyNichePreset(preset: TrendingCategory) {
-        setSelectedPreset(preset.slug);
+    // Filter-only when selecting a category; user clicks "Apply preset" to fill fields.
+    function handleSelectCategory(slug: string) {
+        setSelectedPreset(slug);
+        void loadCategoryTrends(slug, false);
+    }
+
+    function applySelectedPreset() {
+        const preset = categories.find((c) => c.slug === selectedPreset);
+        if (!preset) return;
         const canAutofillName =
             !editingId &&
             Boolean(preset.suggested_name) &&
@@ -136,7 +155,6 @@ export default function ChannelsIndex(props: Props) {
             audience: preset.audience,
             style_guide: preset.style_guide ?? prev.style_guide,
         }));
-        void loadCategoryTrends(preset.slug, false);
     }
 
     function applyTrendingSuggestion(item: TrendingSuggestion) {
@@ -149,10 +167,11 @@ export default function ChannelsIndex(props: Props) {
 
     function startEdit(ch: Channel) {
         setEditingId(ch.id);
-        setSelectedPreset(null);
+        setSelectedPreset('');
         setAutoFilledName('');
         setTrendingPreview([]);
         setTrendsError(null);
+        form.clearErrors();
         form.setData({
             name: ch.name,
             language: ch.language,
@@ -160,11 +179,15 @@ export default function ChannelsIndex(props: Props) {
             audience: ch.audience || '',
             style_guide: ch.style_guide || '',
         });
+        window.requestAnimationFrame(() => {
+            channelFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            channelNameInputRef.current?.focus();
+        });
     }
 
     function resetForm() {
         setEditingId(null);
-        setSelectedPreset(null);
+        setSelectedPreset('');
         setAutoFilledName('');
         setTrendingPreview([]);
         setTrendsError(null);
@@ -185,15 +208,17 @@ export default function ChannelsIndex(props: Props) {
         }
     }
 
+    const ytErrors = Object.values(ytForm.errors).filter(Boolean);
+
     return (
         <StudioLayout activeNav="channels">
             <Head title="Channels — CreatorOS" />
 
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                    <h1 className="text-[20px] font-bold tracking-tight">YouTube Channels</h1>
+                    <h1 className="text-[20px] font-bold tracking-tight text-ink">YouTube Channels</h1>
                     <p className="text-[13px] text-muted">
-                        Configure target niche, audience, and editorial style guides used by AI agents.
+                        Configure target niche, audience, editorial style guides, and YouTube publishing integrations.
                     </p>
                 </div>
             </div>
@@ -201,8 +226,8 @@ export default function ChannelsIndex(props: Props) {
             <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
                 <section className="space-y-3">
                     {channels.length === 0 ? (
-                        <div className="rounded-2xl border border-dashed border-line-strong bg-surface p-8 text-center text-muted">
-                            No channels configured yet.
+                        <div className="rounded-2xl border border-dashed border-line-strong bg-surface p-8 text-center text-[13px] text-muted">
+                            No channels configured yet. Create your first channel profile on the right.
                         </div>
                     ) : (
                         channels.map((ch) => (
@@ -211,8 +236,8 @@ export default function ChannelsIndex(props: Props) {
                                 className="rounded-2xl border border-line bg-surface p-5 transition hover:border-line-strong"
                             >
                                 <div className="flex items-start justify-between gap-3">
-                                    <div>
-                                        <div className="flex items-center gap-2">
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
                                             <Layers className="size-4 text-forest" />
                                             <h2 className="text-[15px] font-bold text-ink">{ch.name}</h2>
                                             <span className="rounded bg-surface-muted px-2 py-0.5 font-mono text-[11px] uppercase text-ink-secondary">
@@ -234,7 +259,7 @@ export default function ChannelsIndex(props: Props) {
                                             <button
                                                 type="button"
                                                 onClick={() => openYouTubeConfig(ch)}
-                                                className="inline-flex items-center gap-1 rounded-lg border border-forest/30 bg-soft-forest px-2.5 py-1.5 text-[12px] font-semibold text-forest-dark hover:bg-forest hover:text-white"
+                                                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-forest/30 bg-soft-forest px-2.5 py-1.5 text-[12px] font-semibold text-forest-dark hover:bg-forest hover:text-white max-sm:min-h-11"
                                             >
                                                 <Video className="size-3.5" />
                                                 YouTube / n8n
@@ -242,7 +267,7 @@ export default function ChannelsIndex(props: Props) {
                                             <button
                                                 type="button"
                                                 onClick={() => startEdit(ch)}
-                                                className="inline-flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink"
+                                                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink max-sm:min-h-11"
                                             >
                                                 <Pencil className="size-3.5" />
                                                 Edit
@@ -255,20 +280,31 @@ export default function ChannelsIndex(props: Props) {
                                     const binding = youtube_bindings.find((b) => b.channel_id === ch.id);
                                     if (!binding) return null;
                                     const stats = binding.stats_snapshot || {};
+                                    const syncKey = `sync-${ch.id}`;
                                     return (
                                         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-subtle px-3 py-2 text-[12px]">
                                             <div className="flex flex-wrap items-center gap-2">
-                                                <Video className="size-3.5 text-rose" />
+                                                <Video className="size-3.5 text-forest" />
                                                 <span className="font-semibold text-ink">
                                                     {binding.youtube_handle ||
                                                         binding.youtube_channel_id ||
                                                         'YouTube Linked'}
                                                 </span>
-                                                <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] uppercase text-ink-secondary">
+                                                <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] uppercase text-ink-secondary">
                                                     {binding.default_privacy}
                                                 </span>
+                                                {binding.sync_enabled && (
+                                                    <span className="rounded bg-soft-forest px-1.5 py-0.5 text-[11px] font-semibold text-forest-dark">
+                                                        Auto-sync
+                                                    </span>
+                                                )}
+                                                {binding.auto_publish_on_qc && (
+                                                    <span className="rounded bg-soft-amber px-1.5 py-0.5 text-[11px] font-semibold text-amber">
+                                                        Auto-publish on QC
+                                                    </span>
+                                                )}
                                                 {typeof stats.subscriber_count === 'number' && (
-                                                    <span className="font-mono text-[11px] text-muted">
+                                                    <span className="font-mono text-[11px] tabular-nums text-muted">
                                                         {Number(stats.subscriber_count).toLocaleString()} subs ·{' '}
                                                         {Number(stats.view_count || 0).toLocaleString()} views
                                                     </span>
@@ -277,17 +313,25 @@ export default function ChannelsIndex(props: Props) {
                                             {canEdit && binding.n8n_sync_webhook_url && (
                                                 <button
                                                     type="button"
+                                                    disabled={isPending(syncKey)}
                                                     onClick={() =>
                                                         router.post(
                                                             `/channels/${ch.id}/youtube/sync`,
                                                             {},
-                                                            { preserveScroll: true },
+                                                            {
+                                                                preserveScroll: true,
+                                                                ...track(syncKey),
+                                                            },
                                                         )
                                                     }
-                                                    className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-semibold text-ink-secondary hover:text-forest"
+                                                    className="inline-flex min-h-8 items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink-secondary hover:text-forest disabled:opacity-50"
                                                 >
-                                                    <RefreshCw className="size-3" />
-                                                    Sync stats
+                                                    {isPending(syncKey) ? (
+                                                        <Loader2 className="size-3 animate-spin" />
+                                                    ) : (
+                                                        <RefreshCw className="size-3" />
+                                                    )}
+                                                    {isPending(syncKey) ? 'Syncing…' : 'Sync stats'}
                                                 </button>
                                             )}
                                         </div>
@@ -297,81 +341,239 @@ export default function ChannelsIndex(props: Props) {
                                 {ytChannelId === ch.id && (
                                     <form
                                         onSubmit={saveYouTubeConfig}
-                                        className="mt-3 space-y-2.5 rounded-xl border border-forest/30 bg-surface-subtle p-3.5 text-[12px]"
+                                        className="mt-3 space-y-3 rounded-xl border border-forest/30 bg-surface-subtle p-4 text-[12px]"
                                     >
                                         <div className="flex items-center justify-between">
-                                            <span className="font-bold text-ink">YouTube &amp; n8n Integration</span>
+                                            <div className="flex items-center gap-1.5">
+                                                <span className="font-bold text-ink">
+                                                    YouTube &amp; n8n Integration
+                                                </span>
+                                                <HelpTip
+                                                    label="About YouTube webhooks"
+                                                    title="n8n YouTube Automation"
+                                                    body="Connect n8n webhook URLs to upload rendered drafts and sync YouTube channel stats. Leave optional URLs blank if you only publish manually."
+                                                />
+                                            </div>
                                             <button
                                                 type="button"
                                                 onClick={() => setYtChannelId(null)}
-                                                className="text-muted hover:text-ink"
+                                                className="font-medium text-muted hover:text-ink"
                                             >
                                                 Close
                                             </button>
                                         </div>
-                                        <div className="grid gap-2.5 sm:grid-cols-3">
-                                            <input
-                                                placeholder="YouTube Channel ID (UC...)"
-                                                value={ytForm.data.youtube_channel_id}
-                                                onChange={(e) => ytForm.setData('youtube_channel_id', e.target.value)}
-                                                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[12px]"
-                                            />
-                                            <input
-                                                placeholder="@handle"
-                                                value={ytForm.data.youtube_handle}
-                                                onChange={(e) => ytForm.setData('youtube_handle', e.target.value)}
-                                                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
-                                            />
-                                            <select
-                                                value={ytForm.data.default_privacy}
-                                                onChange={(e) =>
-                                                    ytForm.setData('default_privacy', e.target.value as YouTubePrivacy)
-                                                }
-                                                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+
+                                        {ytErrors.length > 0 && (
+                                            <div
+                                                role="alert"
+                                                className="rounded-lg border border-crimson/30 bg-soft-crimson px-3 py-2 text-[12px] text-crimson"
                                             >
-                                                <option value="private">Default: Private (Recommended)</option>
-                                                <option value="unlisted">Default: Unlisted</option>
-                                                <option value="public">Default: Public</option>
-                                            </select>
+                                                {ytErrors.join(' ')}
+                                            </div>
+                                        )}
+
+                                        <div className="grid gap-3 sm:grid-cols-3">
+                                            <div>
+                                                <label
+                                                    htmlFor={`yt-id-${ch.id}`}
+                                                    className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                >
+                                                    YouTube Channel ID
+                                                </label>
+                                                <input
+                                                    id={`yt-id-${ch.id}`}
+                                                    placeholder="UC..."
+                                                    value={ytForm.data.youtube_channel_id}
+                                                    onChange={(e) =>
+                                                        ytForm.setData('youtube_channel_id', e.target.value)
+                                                    }
+                                                    className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[12px]"
+                                                />
+                                                {ytForm.errors.youtube_channel_id && (
+                                                    <p role="alert" className="mt-1 text-[11px] text-crimson">
+                                                        {ytForm.errors.youtube_channel_id}
+                                                    </p>
+                                                )}
+                                            </div>
+                                            <div>
+                                                <label
+                                                    htmlFor={`yt-handle-${ch.id}`}
+                                                    className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                >
+                                                    Channel handle
+                                                </label>
+                                                <input
+                                                    id={`yt-handle-${ch.id}`}
+                                                    placeholder="@yourchannel"
+                                                    value={ytForm.data.youtube_handle}
+                                                    onChange={(e) => ytForm.setData('youtube_handle', e.target.value)}
+                                                    className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                                />
+                                                {ytForm.errors.youtube_handle && (
+                                                    <p role="alert" className="mt-1 text-[11px] text-crimson">
+                                                        {ytForm.errors.youtube_handle}
+                                                    </p>
+                                                )}
+                                            </div>
+                                            <div>
+                                                <label
+                                                    htmlFor={`yt-privacy-${ch.id}`}
+                                                    className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                >
+                                                    Default upload privacy
+                                                </label>
+                                                <select
+                                                    id={`yt-privacy-${ch.id}`}
+                                                    value={ytForm.data.default_privacy}
+                                                    onChange={(e) =>
+                                                        ytForm.setData(
+                                                            'default_privacy',
+                                                            e.target.value as YouTubePrivacy,
+                                                        )
+                                                    }
+                                                    className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                                >
+                                                    <option value="private">Private (Recommended)</option>
+                                                    <option value="unlisted">Unlisted</option>
+                                                    <option value="public">Public</option>
+                                                </select>
+                                            </div>
                                         </div>
-                                        <div className="grid gap-2 sm:grid-cols-2">
-                                            <input
-                                                placeholder="n8n Publish Webhook (http://n8n:5678/webhook/...)"
-                                                value={ytForm.data.n8n_publish_webhook_url}
-                                                onChange={(e) =>
-                                                    ytForm.setData('n8n_publish_webhook_url', e.target.value)
-                                                }
-                                                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[11px]"
-                                            />
-                                            <input
-                                                placeholder="n8n Sync Webhook (http://n8n:5678/webhook/...)"
-                                                value={ytForm.data.n8n_sync_webhook_url}
-                                                onChange={(e) => ytForm.setData('n8n_sync_webhook_url', e.target.value)}
-                                                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[11px]"
-                                            />
+
+                                        <div className="grid gap-3 sm:grid-cols-2">
+                                            <div>
+                                                <label
+                                                    htmlFor={`yt-pub-hook-${ch.id}`}
+                                                    className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                >
+                                                    Publish webhook URL
+                                                </label>
+                                                <input
+                                                    id={`yt-pub-hook-${ch.id}`}
+                                                    type="url"
+                                                    placeholder="http://n8n:5678/webhook/creatoros-youtube-publish"
+                                                    value={ytForm.data.n8n_publish_webhook_url}
+                                                    onChange={(e) =>
+                                                        ytForm.setData('n8n_publish_webhook_url', e.target.value)
+                                                    }
+                                                    className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[11px]"
+                                                />
+                                                {ytForm.errors.n8n_publish_webhook_url && (
+                                                    <p role="alert" className="mt-1 text-[11px] text-crimson">
+                                                        {ytForm.errors.n8n_publish_webhook_url}
+                                                    </p>
+                                                )}
+                                            </div>
+                                            <div>
+                                                <label
+                                                    htmlFor={`yt-sync-hook-${ch.id}`}
+                                                    className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                >
+                                                    Analytics sync webhook URL
+                                                </label>
+                                                <input
+                                                    id={`yt-sync-hook-${ch.id}`}
+                                                    type="url"
+                                                    placeholder="http://n8n:5678/webhook/creatoros-youtube-sync"
+                                                    value={ytForm.data.n8n_sync_webhook_url}
+                                                    onChange={(e) =>
+                                                        ytForm.setData('n8n_sync_webhook_url', e.target.value)
+                                                    }
+                                                    className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[11px]"
+                                                />
+                                                {ytForm.errors.n8n_sync_webhook_url && (
+                                                    <p role="alert" className="mt-1 text-[11px] text-crimson">
+                                                        {ytForm.errors.n8n_sync_webhook_url}
+                                                    </p>
+                                                )}
+                                            </div>
                                         </div>
-                                        <div className="grid gap-2 sm:grid-cols-2">
-                                            <input
-                                                placeholder="n8n Lifecycle Events Webhook (optional)"
-                                                value={ytForm.data.n8n_event_webhook_url}
-                                                onChange={(e) =>
-                                                    ytForm.setData('n8n_event_webhook_url', e.target.value)
-                                                }
-                                                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[11px]"
-                                            />
-                                            <input
-                                                type="password"
-                                                placeholder="Webhook HMAC Secret (blank keeps current)"
-                                                value={ytForm.data.webhook_secret}
-                                                onChange={(e) => ytForm.setData('webhook_secret', e.target.value)}
-                                                className="rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[11px]"
-                                            />
+
+                                        <div className="grid gap-3 sm:grid-cols-2">
+                                            <div>
+                                                <label
+                                                    htmlFor={`yt-event-hook-${ch.id}`}
+                                                    className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                >
+                                                    Lifecycle events webhook (optional)
+                                                </label>
+                                                <input
+                                                    id={`yt-event-hook-${ch.id}`}
+                                                    type="url"
+                                                    placeholder="https://n8n.example.com/webhook/events"
+                                                    value={ytForm.data.n8n_event_webhook_url}
+                                                    onChange={(e) =>
+                                                        ytForm.setData('n8n_event_webhook_url', e.target.value)
+                                                    }
+                                                    className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[11px]"
+                                                />
+                                                {ytForm.errors.n8n_event_webhook_url && (
+                                                    <p role="alert" className="mt-1 text-[11px] text-crimson">
+                                                        {ytForm.errors.n8n_event_webhook_url}
+                                                    </p>
+                                                )}
+                                            </div>
+                                            <div>
+                                                <label
+                                                    htmlFor={`yt-secret-${ch.id}`}
+                                                    className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                >
+                                                    Webhook signing secret (optional)
+                                                </label>
+                                                <input
+                                                    id={`yt-secret-${ch.id}`}
+                                                    type="password"
+                                                    placeholder="Leave blank to keep existing"
+                                                    value={ytForm.data.webhook_secret}
+                                                    onChange={(e) => ytForm.setData('webhook_secret', e.target.value)}
+                                                    className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[11px]"
+                                                />
+                                                {ytForm.errors.webhook_secret && (
+                                                    <p role="alert" className="mt-1 text-[11px] text-crimson">
+                                                        {ytForm.errors.webhook_secret}
+                                                    </p>
+                                                )}
+                                            </div>
                                         </div>
+
+                                        <div className="space-y-2 rounded-lg border border-line bg-surface p-3">
+                                            <label className="flex items-start gap-2 text-[12px] text-ink-secondary">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={ytForm.data.sync_enabled}
+                                                    onChange={(e) => ytForm.setData('sync_enabled', e.target.checked)}
+                                                    className="mt-0.5 size-4 rounded accent-forest"
+                                                />
+                                                <span>
+                                                    <strong className="text-ink">Enable automated stats sync</strong> —
+                                                    periodically pull subscriber and view metrics via the sync webhook.
+                                                </span>
+                                            </label>
+                                            <label className="flex items-start gap-2 text-[12px] text-ink-secondary">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={ytForm.data.auto_publish_on_qc}
+                                                    onChange={(e) =>
+                                                        ytForm.setData('auto_publish_on_qc', e.target.checked)
+                                                    }
+                                                    className="mt-0.5 size-4 rounded accent-forest"
+                                                />
+                                                <span>
+                                                    <strong className="text-ink">
+                                                        Auto-publish when Preflight QC passes
+                                                    </strong>{' '}
+                                                    — automatically dispatches to YouTube using the default privacy
+                                                    setting above once QC passes.
+                                                </span>
+                                            </label>
+                                        </div>
+
                                         <button
                                             type="submit"
                                             disabled={ytForm.processing}
-                                            className="rounded-lg bg-forest px-3 py-1.5 font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
+                                            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-forest px-3.5 py-1.5 font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
                                         >
+                                            {ytForm.processing && <Loader2 className="size-3.5 animate-spin" />}
                                             {ytForm.processing ? 'Saving…' : 'Save YouTube & n8n Settings'}
                                         </button>
                                     </form>
@@ -382,17 +584,15 @@ export default function ChannelsIndex(props: Props) {
 
                     {youtube_videos.length > 0 && (
                         <section className="rounded-2xl border border-line bg-surface p-5">
-                            <h2 className="mb-3 text-[14px] font-bold">Recent YouTube Syncs &amp; Draft Uploads</h2>
+                            <h2 className="mb-3 text-[14px] font-bold text-ink">Recent YouTube Syncs &amp; Uploads</h2>
                             <div className="space-y-2 text-[12px]">
                                 {youtube_videos.map((v) => (
                                     <div
                                         key={v.id}
                                         className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle px-3 py-2"
                                     >
-                                        <div>
-                                            <span className="mr-2 rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] uppercase text-ink-secondary">
-                                                {v.source_kind} · {v.publish_status}
-                                            </span>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <StatusChip status={v.publish_status} />
                                             <span className="font-semibold text-ink">{v.title}</span>
                                         </div>
                                         {v.url && (
@@ -413,9 +613,11 @@ export default function ChannelsIndex(props: Props) {
                 </section>
 
                 {canEdit && (
-                    <section className="h-fit rounded-2xl border border-line bg-surface p-5">
+                    <section ref={channelFormRef} className="h-fit rounded-2xl border border-line bg-surface p-5">
                         <div className="mb-4 flex items-center justify-between">
-                            <h2 className="text-[15px] font-bold">{editingId ? 'Edit channel' : 'New channel'}</h2>
+                            <h2 className="text-[15px] font-bold text-ink">
+                                {editingId ? 'Edit channel' : 'New channel'}
+                            </h2>
                             {editingId && (
                                 <button
                                     type="button"
@@ -433,7 +635,7 @@ export default function ChannelsIndex(props: Props) {
                                     <div className="flex items-center gap-1.5">
                                         <TrendingUp className="size-3.5 text-forest" />
                                         <span className="text-[12px] font-semibold text-ink">
-                                            {editingId ? 'Apply a trending niche' : 'Start from a trending niche'}
+                                            Browse niche templates
                                         </span>
                                     </div>
                                     {selectedPreset && (
@@ -443,41 +645,52 @@ export default function ChannelsIndex(props: Props) {
                                             onClick={() => void loadCategoryTrends(selectedPreset, true)}
                                             aria-label="Refresh trending angles"
                                             title="Refresh live trends"
-                                            className="inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-muted hover:text-ink disabled:opacity-50"
+                                            className="inline-flex size-8 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-muted hover:text-ink disabled:opacity-50"
                                         >
                                             <RefreshCw className={`size-3.5 ${loadingTrends ? 'animate-spin' : ''}`} />
                                         </button>
                                     )}
                                 </div>
-                                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Trending niche presets">
-                                    {categories.map((cat) => {
-                                        const active = selectedPreset === cat.slug;
-                                        return (
-                                            <button
-                                                key={cat.slug}
-                                                type="button"
-                                                aria-pressed={active}
-                                                onClick={() => applyNichePreset(cat)}
-                                                className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                                                    active
-                                                        ? 'bg-soft-forest font-semibold text-forest-dark ring-1 ring-forest/25'
-                                                        : 'bg-surface text-ink-secondary ring-1 ring-line hover:text-ink'
-                                                }`}
-                                            >
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <label htmlFor="channel-niche-preset" className="sr-only">
+                                        Select a niche category to preview
+                                    </label>
+                                    <select
+                                        id="channel-niche-preset"
+                                        value={selectedPreset}
+                                        onChange={(e) => handleSelectCategory(e.target.value)}
+                                        className="min-h-9 flex-1 rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                    >
+                                        <option value="">Choose a category to preview trends…</option>
+                                        {categories.map((cat) => (
+                                            <option key={cat.slug} value={cat.slug}>
                                                 {cat.label}
-                                            </button>
-                                        );
-                                    })}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    {selectedPreset && (
+                                        <button
+                                            type="button"
+                                            onClick={applySelectedPreset}
+                                            className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-forest/30 bg-soft-forest px-2.5 py-1.5 text-[12px] font-semibold text-forest-dark hover:bg-forest hover:text-white"
+                                        >
+                                            <Check className="size-3.5" />
+                                            Use preset
+                                        </button>
+                                    )}
                                 </div>
+
                                 {trendsError && (
-                                    <p role="alert" className="mt-2 text-[11px] text-crimson">
+                                    <p role="alert" className="mt-2 text-[12px] text-crimson">
                                         {trendsError}
                                     </p>
                                 )}
+
                                 {selectedPreset && (loadingTrends || trendingPreview.length > 0) && (
                                     <div className="mt-2.5 space-y-1.5 border-t border-line pt-2.5">
-                                        <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
-                                            Trending right now in{' '}
+                                        <p className="text-[11px] font-semibold text-muted">
+                                            Trending now in{' '}
                                             {categories.find((c) => c.slug === selectedPreset)?.label ?? selectedPreset}
                                         </p>
                                         {loadingTrends && trendingPreview.length === 0 ? (
@@ -502,17 +715,17 @@ export default function ChannelsIndex(props: Props) {
                                                             <span className="line-clamp-1 block text-[12px] font-medium text-ink">
                                                                 {item.title}
                                                             </span>
-                                                            <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-muted">
+                                                            <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
                                                                 {item.live && (
-                                                                    <span className="size-1.5 rounded-full bg-forest" />
+                                                                    <span className="inline-flex items-center gap-1 rounded bg-soft-forest px-1.5 py-px font-semibold text-forest-dark">
+                                                                        <span
+                                                                            aria-hidden="true"
+                                                                            className="size-1.5 rounded-full bg-forest"
+                                                                        />
+                                                                        Live
+                                                                    </span>
                                                                 )}
-                                                                <span
-                                                                    className={
-                                                                        item.live ? 'font-medium text-forest-dark' : ''
-                                                                    }
-                                                                >
-                                                                    {item.source}
-                                                                </span>
+                                                                <span>{item.source}</span>
                                                                 {item.traffic && (
                                                                     <span className="font-mono tabular-nums">
                                                                         {item.traffic}
@@ -527,9 +740,9 @@ export default function ChannelsIndex(props: Props) {
                                                                 rel="noreferrer noopener"
                                                                 aria-label={`Open source for ${item.title}`}
                                                                 title="View trend source"
-                                                                className="mt-0.5 shrink-0 rounded p-0.5 text-muted opacity-70 transition-opacity hover:text-forest hover:opacity-100"
+                                                                className="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded text-muted hover:text-forest"
                                                             >
-                                                                <ExternalLink className="size-3" />
+                                                                <ExternalLink className="size-3.5" />
                                                             </a>
                                                         )}
                                                     </div>
@@ -548,12 +761,13 @@ export default function ChannelsIndex(props: Props) {
                                     Channel name
                                 </label>
                                 <input
+                                    ref={channelNameInputRef}
                                     id="ch-name"
                                     required
                                     value={form.data.name}
                                     onChange={(e) => form.setData('name', e.target.value)}
                                     placeholder="Future Explained"
-                                    className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
+                                    className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px]"
                                 />
                                 {form.errors.name && (
                                     <p role="alert" className="mt-1 text-[12px] text-crimson">
@@ -575,7 +789,7 @@ export default function ChannelsIndex(props: Props) {
                                         list="channel-lang-options"
                                         value={form.data.language}
                                         onChange={(e) => form.setData('language', e.target.value)}
-                                        className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[13px] focus:border-forest focus:outline-none"
+                                        className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[13px]"
                                     />
                                     <datalist id="channel-lang-options">
                                         <option value="en">English</option>
@@ -604,7 +818,7 @@ export default function ChannelsIndex(props: Props) {
                                         value={form.data.niche}
                                         onChange={(e) => form.setData('niche', e.target.value)}
                                         placeholder="Technology, science and economics"
-                                        className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
+                                        className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px]"
                                     />
                                     {form.errors.niche && (
                                         <p role="alert" className="mt-1 text-[12px] text-crimson">
@@ -626,7 +840,7 @@ export default function ChannelsIndex(props: Props) {
                                     value={form.data.audience}
                                     onChange={(e) => form.setData('audience', e.target.value)}
                                     placeholder="Curious English-speaking adults"
-                                    className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
+                                    className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px]"
                                 />
                                 {form.errors.audience && (
                                     <p role="alert" className="mt-1 text-[12px] text-crimson">
@@ -648,7 +862,7 @@ export default function ChannelsIndex(props: Props) {
                                     value={form.data.style_guide}
                                     onChange={(e) => form.setData('style_guide', e.target.value)}
                                     placeholder="Clear visual metaphors, primary sources first, zero hype…"
-                                    className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px] focus:border-forest focus:outline-none"
+                                    className="w-full rounded-lg border border-line-strong px-3 py-2 text-[13px]"
                                 />
                                 {form.errors.style_guide && (
                                     <p role="alert" className="mt-1 text-[12px] text-crimson">
@@ -662,7 +876,11 @@ export default function ChannelsIndex(props: Props) {
                                 disabled={form.processing}
                                 className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-forest px-4 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
                             >
-                                <Plus className="size-4" />
+                                {form.processing ? (
+                                    <Loader2 className="size-4 animate-spin" />
+                                ) : (
+                                    <Plus className="size-4" />
+                                )}
                                 <span>
                                     {form.processing ? 'Saving…' : editingId ? 'Save changes' : 'Create channel'}
                                 </span>
