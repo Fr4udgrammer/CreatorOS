@@ -113,7 +113,7 @@ export default function StudioLayout({
 
     const effectiveAction =
         toastAction ??
-        (jobToast?.openProviders
+        (jobToast?.openProviders && activeNav !== 'providers'
             ? {
                   label: 'Open AI Keys',
                   onClick: () => {
@@ -130,7 +130,10 @@ export default function StudioLayout({
                         router.visit(target);
                     },
                 }
-              : isErrorToast && visibleMessage && /ai keys|provider|api key|model|web research/i.test(visibleMessage)
+              : activeNav !== 'providers' &&
+                  isErrorToast &&
+                  visibleMessage &&
+                  /ai keys|provider|api key|model|web research/i.test(visibleMessage)
                 ? {
                       label: 'Open AI Keys',
                       onClick: () => {
@@ -147,8 +150,8 @@ export default function StudioLayout({
     }, [activeFlash]);
 
     useEffect(() => {
-        if (!visibleMessage) return;
-        const duration = effectiveAction || isErrorToast ? 12000 : 5500;
+        if (!visibleMessage || isErrorToast) return;
+        const duration = effectiveAction ? 10000 : 5500;
         const timer = window.setTimeout(() => {
             if (normalizedLocalToast && onClearLocalToast) {
                 onClearLocalToast();

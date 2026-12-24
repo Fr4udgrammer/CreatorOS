@@ -1,8 +1,12 @@
-import { Head, router, useForm, usePage } from '@inertiajs/react';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import {
     Activity,
     AlertTriangle,
+    Check,
     CheckCircle2,
+    ChevronDown,
+    Copy,
+    ExternalLink,
     Eye,
     EyeOff,
     Gauge,
@@ -17,7 +21,7 @@ import {
     Trash2,
     Zap,
 } from 'lucide-react';
-import { type FormEvent, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
 import { StatusChip } from '../../components/StatusChip';
@@ -53,24 +57,82 @@ function usageBarColor(pct: number): string {
     return 'bg-forest';
 }
 
+function formatLatency(ms: number): string {
+    if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+    return `${ms}ms`;
+}
+
+function parseSafeJson(text: string): Record<string, unknown> {
+    if (!text) return {};
+    try {
+        const parsed: unknown = JSON.parse(text);
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+        return {};
+    }
+}
+
 interface QuickPreset {
     label: string;
     provider: ProviderKind;
+    protocolLabel: string;
     base_url: string;
     model: string;
     requiresKey: boolean;
+    apiKeyPlaceholder?: string;
     badge?: string;
+    customBaseUrl?: boolean;
+    baseUrlPlaceholder?: string;
     suggestedModels?: string[];
     helperText?: string;
+    colabNotebook?: boolean;
+    setupLink?: { label: string; href: string };
+}
+
+function buildColabSetupSnippet(modelName: string): string {
+    const safeModel = modelName.trim().replace(/[^a-zA-Z0-9._:/-]/g, '') || 'qwen2.5:7b';
+    return `# Runtime -> Change runtime type -> T4 GPU, then run this cell:
+!curl -fsSL https://ollama.com/install.sh | sh
+!wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O /usr/local/bin/cloudflared && chmod +x /usr/local/bin/cloudflared
+import os, re, subprocess, time
+subprocess.Popen(["ollama", "serve"], env={**os.environ, "OLLAMA_HOST": "0.0.0.0:11434", "OLLAMA_ORIGINS": "*"}, stdout=open("/tmp/ollama.log", "w"), stderr=subprocess.STDOUT)
+time.sleep(3)
+!ollama pull ${safeModel}
+subprocess.Popen(["cloudflared", "tunnel", "--url", "http://127.0.0.1:11434", "--http-host-header", "localhost:11434"], stdout=open("/tmp/cf.log", "w"), stderr=subprocess.STDOUT)
+for _ in range(30):
+    time.sleep(1)
+    m = re.search(r"https://[a-z0-9-]+\\.trycloudflare\\.com", open("/tmp/cf.log").read())
+    if m:
+        print("CreatorOS Base URL:", m.group(0) + "/v1")
+        break`;
+}
+
+function apiKeyPlaceholderFor(provider: ProviderKind, preset: QuickPreset | null, editing: boolean): string {
+    if (editing) return '•••••••• (unchanged)';
+    if (preset?.apiKeyPlaceholder) return preset.apiKeyPlaceholder;
+    switch (provider) {
+        case 'gemini':
+            return 'AIza...';
+        case 'anthropic':
+            return 'sk-ant-...';
+        case 'ollama':
+            return 'Optional bearer token';
+        case 'openai_compatible':
+            return 'Optional API key or bearer token';
+        default:
+            return 'sk-...';
+    }
 }
 
 const QUICK_PRESETS: QuickPreset[] = [
     {
         label: 'Ollama',
         provider: 'ollama',
+        protocolLabel: 'Ollama native API',
         base_url: 'http://host.docker.internal:11434',
         model: 'llama3.1:8b',
         requiresKey: false,
+        apiKeyPlaceholder: 'Optional bearer token',
         badge: 'No key',
         suggestedModels: ['llama3.1:8b', 'qwen2.5:14b', 'mistral:7b', 'gemma3:12b'],
         helperText: 'Use localhost outside Docker or host.docker.internal inside Docker.',
@@ -78,27 +140,48 @@ const QUICK_PRESETS: QuickPreset[] = [
     {
         label: 'LM Studio',
         provider: 'openai_compatible',
+        protocolLabel: 'OpenAI-compatible endpoint',
         base_url: 'http://host.docker.internal:1234/v1',
         model: '',
         requiresKey: false,
+        apiKeyPlaceholder: 'Optional bearer token',
         badge: 'No key',
         suggestedModels: [],
         helperText: 'Start LM Studio local server, then click "Fetch live models".',
     },
     {
+        label: 'Google Colab',
+        provider: 'openai_compatible',
+        protocolLabel: 'OpenAI-compatible Colab tunnel',
+        base_url: '',
+        model: 'qwen2.5:7b',
+        requiresKey: false,
+        apiKeyPlaceholder: 'Optional tunnel bearer token',
+        badge: 'No key',
+        customBaseUrl: true,
+        baseUrlPlaceholder: 'https://xxxx.trycloudflare.com/v1',
+        suggestedModels: ['qwen2.5:7b', 'qwen2.5:14b', 'llama3.1:8b', 'gemma3:12b'],
+        colabNotebook: true,
+        setupLink: { label: 'Open Colab', href: 'https://colab.research.google.com/' },
+    },
+    {
         label: 'Groq',
         provider: 'openai_compatible',
+        protocolLabel: 'OpenAI-compatible (Groq)',
         base_url: 'https://api.groq.com/openai/v1',
         model: 'llama-3.3-70b-versatile',
         requiresKey: true,
+        apiKeyPlaceholder: 'gsk_...',
         suggestedModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
     },
     {
         label: 'OpenRouter',
         provider: 'openai_compatible',
+        protocolLabel: 'OpenAI-compatible (OpenRouter)',
         base_url: 'https://openrouter.ai/api/v1',
         model: 'openai/gpt-4.1-mini',
         requiresKey: true,
+        apiKeyPlaceholder: 'sk-or-...',
         suggestedModels: ['openai/gpt-4.1-mini', 'anthropic/claude-sonnet-4'],
     },
 ];
@@ -118,18 +201,35 @@ export default function ProvidersIndex({
 
     const [editingId, setEditingId] = useState<string | null>(null);
     const [activePreset, setActivePreset] = useState<string | null>(null);
+    const [showProtocolSelect, setShowProtocolSelect] = useState(false);
+    const [presetAnnouncement, setPresetAnnouncement] = useState('');
     const [showKey, setShowKey] = useState(false);
     const [liveModels, setLiveModels] = useState<string[]>([]);
     const [modelsLoading, setModelsLoading] = useState(false);
     const [modelsError, setModelsError] = useState<string | null>(null);
     const [testingId, setTestingId] = useState<string | null>(null);
+    const [draftTesting, setDraftTesting] = useState(false);
+    const [draftTestResult, setDraftTestResult] = useState<{ ok: boolean; text: string } | null>(null);
     const [togglingId, setTogglingId] = useState<string | null>(null);
     const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
     const [localToast, setLocalToast] = useState<LocalToastValue>(null);
     const [deleteTarget, setDeleteTarget] = useState<PublicAIProvider | null>(null);
+    const [copiedSnippet, setCopiedSnippet] = useState(false);
 
     const formRef = useRef<HTMLElement | null>(null);
     const nameInputRef = useRef<HTMLInputElement | null>(null);
+    const baseUrlInputRef = useRef<HTMLInputElement | null>(null);
+    const copyTimerRef = useRef<number | null>(null);
+
+    const activeDefaultProvider = providers.find((p) => p.is_active && p.is_default) ?? null;
+
+    useEffect(() => {
+        return () => {
+            if (copyTimerRef.current !== null) {
+                window.clearTimeout(copyTimerRef.current);
+            }
+        };
+    }, []);
 
     const form = useForm<{
         provider: ProviderKind;
@@ -146,13 +246,16 @@ export default function ProvidersIndex({
         model_name: catalog.openai?.suggested_models[0] ?? 'gpt-4.1-mini',
         api_key: '',
         base_url: '',
-        is_default: true,
+        is_default: !activeDefaultProvider,
         daily_request_limit: null,
         daily_token_limit: null,
     });
 
     const currentMeta = catalog[form.data.provider];
     const selectedPreset = activePreset ? (QUICK_PRESETS.find((p) => p.label === activePreset) ?? null) : null;
+    const isKeyRequired = Boolean(currentMeta?.requires_api_key || selectedPreset?.requiresKey === true);
+    const isKeylessPreset = selectedPreset?.requiresKey === false || form.data.provider === 'ollama';
+    const dynamicColabSnippet = selectedPreset?.colabNotebook ? buildColabSetupSnippet(form.data.model_name) : null;
     const suggestedModels =
         liveModels.length > 0
             ? liveModels
@@ -163,8 +266,10 @@ export default function ProvidersIndex({
     function selectProviderType(next: ProviderKind) {
         const meta = catalog[next];
         setActivePreset(null);
+        setShowProtocolSelect(false);
         setLiveModels([]);
         setModelsError(null);
+        setDraftTestResult(null);
         form.setData((prev) => ({
             ...prev,
             provider: next,
@@ -176,8 +281,10 @@ export default function ProvidersIndex({
     function startEdit(p: PublicAIProvider) {
         setEditingId(p.id);
         setActivePreset(null);
+        setShowProtocolSelect(false);
         setLiveModels([]);
         setModelsError(null);
+        setDraftTestResult(null);
         form.clearErrors();
         form.setData({
             provider: p.provider,
@@ -223,8 +330,12 @@ export default function ProvidersIndex({
 
     function applyPreset(preset: QuickPreset) {
         setActivePreset(preset.label);
+        setShowProtocolSelect(false);
+        setPresetAnnouncement(`${preset.label} preset applied.`);
         setLiveModels([]);
         setModelsError(null);
+        setDraftTestResult(null);
+        setCopiedSnippet(false);
         form.clearErrors();
         form.setData((prev) => {
             const trimmedName = prev.display_name.trim();
@@ -239,6 +350,23 @@ export default function ProvidersIndex({
         });
     }
 
+    async function copySetupSnippet(snippet: string) {
+        try {
+            await navigator.clipboard.writeText(snippet);
+            setCopiedSnippet(true);
+            setLocalToast({ message: 'Colab notebook cell copied to clipboard.' });
+            if (copyTimerRef.current !== null) {
+                window.clearTimeout(copyTimerRef.current);
+            }
+            copyTimerRef.current = window.setTimeout(() => setCopiedSnippet(false), 2000);
+        } catch {
+            setLocalToast({
+                message: 'Could not copy automatically. Select and copy the snippet manually.',
+                isError: true,
+            });
+        }
+    }
+
     function toggleLocalHost() {
         const current = form.data.base_url;
         if (current.includes('host.docker.internal')) {
@@ -251,8 +379,10 @@ export default function ProvidersIndex({
     function resetForm() {
         setEditingId(null);
         setActivePreset(null);
+        setShowProtocolSelect(false);
         setLiveModels([]);
         setModelsError(null);
+        setDraftTestResult(null);
         form.clearErrors();
         form.setData({
             provider: 'openai',
@@ -260,7 +390,7 @@ export default function ProvidersIndex({
             model_name: catalog.openai?.suggested_models[0] ?? 'gpt-4.1-mini',
             api_key: '',
             base_url: '',
-            is_default: true,
+            is_default: !activeDefaultProvider,
             daily_request_limit: null,
             daily_token_limit: null,
         });
@@ -320,6 +450,11 @@ export default function ProvidersIndex({
     }
 
     async function fetchLiveModels() {
+        if (form.data.provider === 'openai_compatible' && form.data.base_url.trim() === '' && !editingId) {
+            setModelsError('Paste a Base URL first (e.g. your Colab tunnel URL) to fetch live models.');
+            baseUrlInputRef.current?.focus();
+            return;
+        }
         setModelsLoading(true);
         setModelsError(null);
         try {
@@ -333,23 +468,79 @@ export default function ProvidersIndex({
                     provider_id: editingId,
                 }),
             });
-            const body = await res.json();
+            const body = parseSafeJson(await res.text());
             if (!res.ok) {
-                setModelsError(body.message || body.detail || 'Could not fetch models.');
+                const msg =
+                    (typeof body.message === 'string' && body.message) ||
+                    (typeof body.detail === 'string' && body.detail) ||
+                    `Could not fetch models (HTTP ${res.status}).`;
+                setModelsError(msg);
                 return;
             }
-            const list: string[] = Array.isArray(body.models) ? body.models : [];
+            const list: string[] = Array.isArray(body.models) ? body.models.map(String) : [];
             setLiveModels(list);
             if (list.length > 0 && !list.includes(form.data.model_name)) {
                 form.setData('model_name', list[0]);
             }
             setLocalToast({
-                message: `Loaded ${list.length} model(s) from ${currentMeta?.label ?? form.data.provider}.`,
+                message: `Loaded ${list.length} model(s) from ${selectedPreset?.label ?? currentMeta?.label ?? form.data.provider}.`,
             });
         } catch (err) {
             setModelsError(err instanceof Error ? err.message : 'Network error loading models');
         } finally {
             setModelsLoading(false);
+        }
+    }
+
+    async function testDraftConnection() {
+        setDraftTestResult(null);
+        if (form.data.provider === 'openai_compatible' && form.data.base_url.trim() === '' && !editingId) {
+            setDraftTestResult({ ok: false, text: 'Paste a Base URL first before testing the connection.' });
+            baseUrlInputRef.current?.focus();
+            return;
+        }
+        if (isKeyRequired && form.data.api_key.trim() === '' && !editingId) {
+            setDraftTestResult({ ok: false, text: 'Enter an API key first before testing the connection.' });
+            return;
+        }
+        if (form.data.model_name.trim() === '') {
+            setDraftTestResult({ ok: false, text: 'Enter or pick a model name first.' });
+            return;
+        }
+        setDraftTesting(true);
+        try {
+            const res = await fetch('/providers/test', {
+                method: 'POST',
+                headers: csrfHeaders(),
+                body: JSON.stringify({
+                    provider: form.data.provider,
+                    model_name: form.data.model_name.trim(),
+                    base_url: form.data.base_url.trim(),
+                    api_key: form.data.api_key,
+                    provider_id: editingId,
+                }),
+            });
+            const body = parseSafeJson(await res.text());
+            if (!res.ok) {
+                const msg =
+                    (typeof body.message === 'string' && body.message) ||
+                    (typeof body.detail === 'string' && body.detail) ||
+                    `Connection failed (HTTP ${res.status}).`;
+                setDraftTestResult({ ok: false, text: msg });
+                return;
+            }
+            const r = body.result as { ok?: boolean; latency_ms?: number; model_name?: string } | undefined;
+            setDraftTestResult({
+                ok: Boolean(r?.ok),
+                text: `Connected (${formatLatency(r?.latency_ms ?? 0)} · ${r?.model_name ?? form.data.model_name})`,
+            });
+        } catch (err) {
+            setDraftTestResult({
+                ok: false,
+                text: err instanceof Error ? err.message : 'Network error testing connection',
+            });
+        } finally {
+            setDraftTesting(false);
         }
     }
 
@@ -360,20 +551,24 @@ export default function ProvidersIndex({
                 method: 'POST',
                 headers: csrfHeaders(),
             });
-            const body = await res.json();
+            const body = parseSafeJson(await res.text());
             if (!res.ok) {
+                const msg =
+                    (typeof body.message === 'string' && body.message) ||
+                    (typeof body.detail === 'string' && body.detail) ||
+                    `Connection failed (HTTP ${res.status})`;
                 setTestResults((prev) => ({
                     ...prev,
-                    [p.id]: { ok: false, text: body.message || body.detail || 'Connection failed' },
+                    [p.id]: { ok: false, text: msg },
                 }));
                 return;
             }
-            const r = body.result;
+            const r = body.result as { ok?: boolean; latency_ms?: number; model_name?: string } | undefined;
             setTestResults((prev) => ({
                 ...prev,
                 [p.id]: {
                     ok: Boolean(r?.ok),
-                    text: `Connected (${r?.latency_ms ?? 0}ms · ${r?.model_name ?? p.model_name})`,
+                    text: `Connected (${formatLatency(r?.latency_ms ?? 0)} · ${r?.model_name ?? p.model_name})`,
                 },
             }));
         } catch (err) {
@@ -466,8 +661,8 @@ export default function ProvidersIndex({
                 </section>
             )}
 
-            <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
-                <section className="space-y-3">
+            <div className="grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+                <section className="min-w-0 space-y-3">
                     {providers.length === 0 ? (
                         <div className="rounded-2xl border border-dashed border-line-strong bg-surface p-8 text-center text-[13px] text-muted">
                             No AI providers configured yet. Add an OpenAI, Gemini, Anthropic, or local Ollama key on the
@@ -513,22 +708,30 @@ export default function ProvidersIndex({
                                 onClick: () => setDeleteTarget(p),
                             });
 
+                            const isEditingCard = editingId === p.id;
                             return (
                                 <article
                                     key={p.id}
                                     className={`rounded-2xl border p-5 transition ${
-                                        p.is_active
-                                            ? 'border-line bg-surface hover:border-line-strong'
-                                            : 'border-dashed border-line-strong bg-surface-subtle/60 opacity-85'
+                                        isEditingCard
+                                            ? 'border-forest bg-surface ring-2 ring-forest/15'
+                                            : p.is_active
+                                              ? 'border-line bg-surface hover:border-line-strong'
+                                              : 'border-dashed border-line-strong bg-surface-subtle/60 opacity-85'
                                     }`}
                                 >
                                     <div className="flex flex-wrap items-start justify-between gap-3">
                                         <div className="min-w-0 flex-1">
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <KeyRound
-                                                    className={`size-4 ${p.is_active ? 'text-forest' : 'text-muted'}`}
+                                                    className={`size-4 shrink-0 ${p.is_active ? 'text-forest' : 'text-muted'}`}
                                                 />
                                                 <h2 className="text-[15px] font-bold text-ink">{p.display_name}</h2>
+                                                {isEditingCard && (
+                                                    <span className="rounded-md bg-soft-forest px-2 py-0.5 text-[11px] font-semibold text-forest-dark">
+                                                        Editing
+                                                    </span>
+                                                )}
                                                 {p.is_default && p.is_active && (
                                                     <span className="inline-flex items-center gap-1 rounded-md bg-soft-forest px-2 py-0.5 text-[11px] font-semibold text-forest-dark">
                                                         <Star className="size-3 fill-current" />
@@ -552,119 +755,14 @@ export default function ProvidersIndex({
                                                 <span>
                                                     {p.supports_web_search ? 'Web search enabled' : 'No web search'}
                                                 </span>
-                                                <span className="font-mono">Key: {p.key_hint || 'None'}</span>
+                                                <span className="font-mono">
+                                                    {p.has_api_key ? `Key: ${p.key_hint}` : 'No key needed'}
+                                                </span>
                                             </div>
-
-                                            {usage && (
-                                                <div className="mt-3 rounded-xl border border-line/80 bg-surface-subtle/60 px-3 py-2.5">
-                                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-secondary">
-                                                        <span className="font-mono tabular-nums">
-                                                            Today:{' '}
-                                                            <strong className="text-ink">
-                                                                {usage.requests_today}
-                                                                {p.daily_request_limit
-                                                                    ? ` / ${p.daily_request_limit}`
-                                                                    : ''}
-                                                            </strong>{' '}
-                                                            req ·{' '}
-                                                            <strong className="text-ink">
-                                                                {formatCompactNumber(usage.tokens_today)}
-                                                                {p.daily_token_limit
-                                                                    ? ` / ${formatCompactNumber(p.daily_token_limit)}`
-                                                                    : ''}
-                                                            </strong>{' '}
-                                                            tok
-                                                        </span>
-                                                        <span className="font-mono tabular-nums text-muted">
-                                                            30d: {usage.requests_30d} req ·{' '}
-                                                            {formatCompactNumber(usage.tokens_30d)} tok
-                                                        </span>
-                                                        {usage.avg_latency_ms > 0 && (
-                                                            <span className="font-mono tabular-nums text-muted">
-                                                                Avg: {usage.avg_latency_ms}ms
-                                                            </span>
-                                                        )}
-                                                        <span
-                                                            className="text-muted"
-                                                            title={usage.last_used_at ?? undefined}
-                                                        >
-                                                            Last: {formatRelativeTime(usage.last_used_at)}
-                                                        </span>
-                                                    </div>
-
-                                                    {(reqPct !== null || tokPct !== null) && (
-                                                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                                                            {reqPct !== null && (
-                                                                <div>
-                                                                    <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted">
-                                                                        <span>Daily requests</span>
-                                                                        <span className="font-mono tabular-nums">
-                                                                            {reqPct}%
-                                                                        </span>
-                                                                    </div>
-                                                                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-                                                                        <div
-                                                                            className={`h-full rounded-full transition-all ${usageBarColor(reqPct)}`}
-                                                                            style={{ width: `${reqPct}%` }}
-                                                                        />
-                                                                    </div>
-                                                                </div>
-                                                            )}
-                                                            {tokPct !== null && (
-                                                                <div>
-                                                                    <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted">
-                                                                        <span>Daily tokens</span>
-                                                                        <span className="font-mono tabular-nums">
-                                                                            {tokPct}%
-                                                                        </span>
-                                                                    </div>
-                                                                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
-                                                                        <div
-                                                                            className={`h-full rounded-full transition-all ${usageBarColor(tokPct)}`}
-                                                                            style={{ width: `${tokPct}%` }}
-                                                                        />
-                                                                    </div>
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    )}
-
-                                                    {usage.quota_errors_today > 0 && (
-                                                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-crimson/25 bg-soft-crimson px-2.5 py-1.5 text-[11px] font-medium text-crimson">
-                                                            <span className="flex items-center gap-1.5">
-                                                                <AlertTriangle className="size-3.5 shrink-0" />
-                                                                {usage.quota_errors_today} quota/rate-limit error
-                                                                {usage.quota_errors_today === 1 ? '' : 's'} today.
-                                                            </span>
-                                                            {canEdit && p.is_active && (
-                                                                <button
-                                                                    type="button"
-                                                                    disabled={togglingId === p.id}
-                                                                    onClick={() => toggleProviderActive(p)}
-                                                                    className="rounded bg-white px-2 py-0.5 font-semibold text-crimson hover:bg-crimson hover:text-white"
-                                                                >
-                                                                    Disable key
-                                                                </button>
-                                                            )}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            )}
-
-                                            {test && (
-                                                <p
-                                                    role={test.ok ? 'status' : 'alert'}
-                                                    className={`mt-2 text-[12px] font-medium ${
-                                                        test.ok ? 'text-forest-dark' : 'text-crimson'
-                                                    }`}
-                                                >
-                                                    {test.text}
-                                                </p>
-                                            )}
                                         </div>
 
                                         {canEdit && (
-                                            <div className="flex items-center gap-1.5">
+                                            <div className="flex shrink-0 items-center gap-1.5">
                                                 <button
                                                     type="button"
                                                     disabled={testingId === p.id}
@@ -693,6 +791,122 @@ export default function ProvidersIndex({
                                             </div>
                                         )}
                                     </div>
+
+                                    {usage && (
+                                        <div className="mt-3 rounded-xl border border-line/80 bg-surface-subtle/60 px-3 py-2.5">
+                                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-secondary">
+                                                <span className="font-mono tabular-nums">
+                                                    Today:{' '}
+                                                    <strong className="text-ink">
+                                                        {usage.requests_today}
+                                                        {p.daily_request_limit ? ` / ${p.daily_request_limit}` : ''}
+                                                    </strong>{' '}
+                                                    req ·{' '}
+                                                    <strong className="text-ink">
+                                                        {formatCompactNumber(usage.tokens_today)}
+                                                        {p.daily_token_limit
+                                                            ? ` / ${formatCompactNumber(p.daily_token_limit)}`
+                                                            : ''}
+                                                    </strong>{' '}
+                                                    tok
+                                                </span>
+                                                <span className="font-mono tabular-nums text-muted">
+                                                    30d: {usage.requests_30d} req ·{' '}
+                                                    {formatCompactNumber(usage.tokens_30d)} tok
+                                                </span>
+                                                {usage.avg_latency_ms > 0 && (
+                                                    <span className="font-mono tabular-nums text-muted">
+                                                        Avg: {formatLatency(usage.avg_latency_ms)}
+                                                    </span>
+                                                )}
+                                                <span className="text-muted" title={usage.last_used_at ?? undefined}>
+                                                    Last: {formatRelativeTime(usage.last_used_at)}
+                                                </span>
+                                            </div>
+
+                                            {(reqPct !== null || tokPct !== null) && (
+                                                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                                                    {reqPct !== null && (
+                                                        <div>
+                                                            <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted">
+                                                                <span>Daily requests</span>
+                                                                <span className="font-mono tabular-nums">
+                                                                    {reqPct}%
+                                                                </span>
+                                                            </div>
+                                                            <div
+                                                                role="progressbar"
+                                                                aria-label="Daily request cap usage"
+                                                                aria-valuemin={0}
+                                                                aria-valuemax={100}
+                                                                aria-valuenow={reqPct}
+                                                                className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted"
+                                                            >
+                                                                <div
+                                                                    className={`h-full rounded-full transition-all ${usageBarColor(reqPct)}`}
+                                                                    style={{ width: `${reqPct}%` }}
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                    {tokPct !== null && (
+                                                        <div>
+                                                            <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-muted">
+                                                                <span>Daily tokens</span>
+                                                                <span className="font-mono tabular-nums">
+                                                                    {tokPct}%
+                                                                </span>
+                                                            </div>
+                                                            <div
+                                                                role="progressbar"
+                                                                aria-label="Daily token cap usage"
+                                                                aria-valuemin={0}
+                                                                aria-valuemax={100}
+                                                                aria-valuenow={tokPct}
+                                                                className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted"
+                                                            >
+                                                                <div
+                                                                    className={`h-full rounded-full transition-all ${usageBarColor(tokPct)}`}
+                                                                    style={{ width: `${tokPct}%` }}
+                                                                />
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {usage.quota_errors_today > 0 && (
+                                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-crimson/25 bg-soft-crimson px-2.5 py-1.5 text-[11px] font-medium text-crimson">
+                                                    <span className="flex items-center gap-1.5">
+                                                        <AlertTriangle className="size-3.5 shrink-0" />
+                                                        {usage.quota_errors_today} quota/rate-limit error
+                                                        {usage.quota_errors_today === 1 ? '' : 's'} today.
+                                                    </span>
+                                                    {canEdit && p.is_active && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={togglingId === p.id}
+                                                            onClick={() => toggleProviderActive(p)}
+                                                            className="rounded bg-white px-2 py-0.5 font-semibold text-crimson hover:bg-crimson hover:text-white"
+                                                        >
+                                                            Disable key
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {test && (
+                                        <p
+                                            role={test.ok ? 'status' : 'alert'}
+                                            className={`mt-2 text-[12px] font-medium ${
+                                                test.ok ? 'text-forest-dark' : 'text-crimson'
+                                            }`}
+                                        >
+                                            {test.text}
+                                        </p>
+                                    )}
                                 </article>
                             );
                         })
@@ -700,7 +914,7 @@ export default function ProvidersIndex({
                 </section>
 
                 {canEdit && (
-                    <section ref={formRef} className="h-fit rounded-2xl border border-line bg-surface p-5">
+                    <section ref={formRef} className="h-fit min-w-0 rounded-2xl border border-line bg-surface p-5">
                         <div className="mb-4 flex items-center justify-between">
                             <h2 className="text-[15px] font-bold text-ink">
                                 {editingId ? 'Edit AI provider' : 'Add AI provider'}
@@ -716,61 +930,83 @@ export default function ProvidersIndex({
                             )}
                         </div>
 
+                        <p className="sr-only" aria-live="polite">
+                            {presetAnnouncement}
+                        </p>
+
                         <form onSubmit={handleSubmit} className="space-y-3.5">
-                            <div>
-                                <p className="mb-1.5 text-[12px] font-semibold text-ink-secondary">Quick setup</p>
-                                <div className="flex flex-wrap gap-1.5">
-                                    {QUICK_PRESETS.map((preset) => {
-                                        const isActive = activePreset === preset.label;
-                                        return (
-                                            <button
-                                                key={preset.label}
-                                                type="button"
-                                                aria-pressed={isActive}
-                                                onClick={() => applyPreset(preset)}
-                                                className={`inline-flex min-h-8 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
-                                                    isActive
-                                                        ? 'border-forest bg-soft-forest text-forest-dark'
-                                                        : 'border-line-strong bg-surface text-ink-secondary hover:border-forest hover:text-forest'
-                                                }`}
-                                            >
-                                                <span>{preset.label}</span>
-                                                {preset.badge && (
-                                                    <span
-                                                        className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${
-                                                            isActive
-                                                                ? 'bg-forest/15 text-forest-dark'
-                                                                : 'bg-surface-muted text-muted'
-                                                        }`}
-                                                    >
-                                                        {preset.badge}
-                                                    </span>
-                                                )}
-                                            </button>
-                                        );
-                                    })}
+                            {!editingId && (
+                                <div>
+                                    <p className="mb-1.5 text-[12px] font-semibold text-ink-secondary">Quick setup</p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {QUICK_PRESETS.map((preset) => {
+                                            const isActive = activePreset === preset.label;
+                                            return (
+                                                <button
+                                                    key={preset.label}
+                                                    type="button"
+                                                    aria-pressed={isActive}
+                                                    onClick={() => applyPreset(preset)}
+                                                    className={`inline-flex min-h-8 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+                                                        isActive
+                                                            ? 'border-forest bg-soft-forest text-forest-dark'
+                                                            : 'border-line-strong bg-surface text-ink-secondary hover:border-forest hover:text-forest'
+                                                    }`}
+                                                >
+                                                    <span>{preset.label}</span>
+                                                    {preset.badge && (
+                                                        <span
+                                                            className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${
+                                                                isActive
+                                                                    ? 'bg-forest/15 text-forest-dark'
+                                                                    : 'bg-surface-muted text-muted'
+                                                            }`}
+                                                        >
+                                                            {preset.badge}
+                                                        </span>
+                                                    )}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
                                 </div>
-                            </div>
-                            <div>
-                                <label
-                                    htmlFor="prov-type"
-                                    className="mb-1 block text-[12px] font-semibold text-ink-secondary"
-                                >
-                                    Provider
-                                </label>
-                                <select
-                                    id="prov-type"
-                                    value={form.data.provider}
-                                    onChange={(e) => selectProviderType(e.target.value as ProviderKind)}
-                                    className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px] disabled:bg-surface-muted"
-                                >
-                                    {(Object.keys(catalog) as ProviderKind[]).map((key) => (
-                                        <option key={key} value={key}>
-                                            {catalog[key].label}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
+                            )}
+
+                            {selectedPreset && !showProtocolSelect && !editingId ? (
+                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle px-3 py-2 text-[12px]">
+                                    <span className="text-ink-secondary">
+                                        Protocol: <strong className="text-ink">{selectedPreset.protocolLabel}</strong>
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowProtocolSelect(true)}
+                                        className="font-semibold text-forest hover:text-forest-dark"
+                                    >
+                                        Change
+                                    </button>
+                                </div>
+                            ) : (
+                                <div>
+                                    <label
+                                        htmlFor="prov-type"
+                                        className="mb-1 block text-[12px] font-semibold text-ink-secondary"
+                                    >
+                                        Provider
+                                    </label>
+                                    <select
+                                        id="prov-type"
+                                        value={form.data.provider}
+                                        onChange={(e) => selectProviderType(e.target.value as ProviderKind)}
+                                        className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[13px] disabled:bg-surface-muted"
+                                    >
+                                        {(Object.keys(catalog) as ProviderKind[]).map((key) => (
+                                            <option key={key} value={key}>
+                                                {catalog[key].label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
 
                             <div>
                                 <label
@@ -796,7 +1032,174 @@ export default function ProvidersIndex({
                             </div>
 
                             <div>
-                                <div className="mb-1 flex items-center justify-between">
+                                <label
+                                    htmlFor="prov-base-url"
+                                    className="mb-1 block text-[12px] font-semibold text-ink-secondary"
+                                >
+                                    Base URL {form.data.provider === 'openai_compatible' ? '(required)' : '(optional)'}
+                                </label>
+                                <input
+                                    ref={baseUrlInputRef}
+                                    id="prov-base-url"
+                                    type="url"
+                                    required={form.data.provider === 'openai_compatible'}
+                                    value={form.data.base_url}
+                                    onChange={(e) => {
+                                        if (!selectedPreset?.customBaseUrl) {
+                                            setActivePreset(null);
+                                        }
+                                        setDraftTestResult(null);
+                                        form.setData('base_url', e.target.value);
+                                    }}
+                                    placeholder={
+                                        selectedPreset?.baseUrlPlaceholder ||
+                                        currentMeta?.default_base_url ||
+                                        'https://api.openai.com/v1'
+                                    }
+                                    className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px]"
+                                />
+                                {selectedPreset?.colabNotebook && (
+                                    <p className="mt-1.5 text-[11.5px] text-muted">
+                                        For text LLMs (Ollama / vLLM) on Colab. Using Colab for video generation
+                                        (HunyuanVideo / Diffusers)? Configure it under{' '}
+                                        <Link href="/plugins" className="font-semibold text-forest underline">
+                                            Plugins
+                                        </Link>{' '}
+                                        instead.
+                                    </p>
+                                )}
+                                {selectedPreset?.helperText && (
+                                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-muted">
+                                        <span>{selectedPreset.helperText}</span>
+                                        {!selectedPreset.requiresKey &&
+                                            (form.data.base_url.includes('host.docker.internal') ||
+                                                form.data.base_url.includes('localhost')) && (
+                                                <button
+                                                    type="button"
+                                                    onClick={toggleLocalHost}
+                                                    className="font-semibold text-forest hover:text-forest-dark"
+                                                >
+                                                    Switch to{' '}
+                                                    {form.data.base_url.includes('host.docker.internal')
+                                                        ? 'localhost'
+                                                        : 'host.docker.internal'}
+                                                </button>
+                                            )}
+                                    </div>
+                                )}
+                                {dynamicColabSnippet && (
+                                    <details className="group mt-2 rounded-xl border border-line bg-surface-subtle">
+                                        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px] font-semibold text-ink-secondary [&::-webkit-details-marker]:hidden">
+                                            <span className="inline-flex items-center gap-1.5">
+                                                <ChevronDown className="size-3.5 text-muted transition-transform group-open:rotate-180" />
+                                                Colab quick-start cell (
+                                                <code className="font-mono text-[11px] text-ink">
+                                                    {form.data.model_name.trim() || 'qwen2.5:7b'}
+                                                </code>
+                                                )
+                                            </span>
+                                            <span
+                                                className="flex items-center gap-2"
+                                                onClick={(e) => e.stopPropagation()}
+                                            >
+                                                {selectedPreset?.setupLink && (
+                                                    <a
+                                                        href={selectedPreset.setupLink.href}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-forest hover:text-forest-dark"
+                                                    >
+                                                        {selectedPreset.setupLink.label}
+                                                        <ExternalLink className="size-3" />
+                                                    </a>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void copySetupSnippet(dynamicColabSnippet)}
+                                                    className="inline-flex min-h-7 items-center gap-1 rounded-md border border-line-strong bg-surface px-2 py-0.5 text-[11.5px] font-semibold text-ink-secondary hover:border-forest hover:text-forest"
+                                                >
+                                                    {copiedSnippet ? (
+                                                        <>
+                                                            <Check className="size-3 text-forest" />
+                                                            Copied
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <Copy className="size-3" />
+                                                            Copy cell
+                                                        </>
+                                                    )}
+                                                </button>
+                                            </span>
+                                        </summary>
+                                        <div className="border-t border-line px-3 py-2.5">
+                                            <pre className="max-h-36 w-full max-w-full overflow-auto rounded-lg border border-line bg-surface px-2.5 py-2 font-mono text-[12px] leading-relaxed text-ink-secondary">
+                                                <code>{dynamicColabSnippet}</code>
+                                            </pre>
+                                            <p className="mt-1.5 text-[11px] text-muted">
+                                                Pulling the model takes 1–3 minutes on first run. Copy the printed{' '}
+                                                <code className="font-mono text-ink">CreatorOS Base URL</code>; tunnel
+                                                URLs rotate whenever the Colab runtime restarts.
+                                            </p>
+                                        </div>
+                                    </details>
+                                )}
+                                {form.errors.base_url && (
+                                    <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                        {form.errors.base_url}
+                                    </p>
+                                )}
+                            </div>
+
+                            {!isKeylessPreset && (
+                                <div>
+                                    <label
+                                        htmlFor="prov-api-key"
+                                        className="mb-1 block text-[12px] font-semibold text-ink-secondary"
+                                    >
+                                        API key{' '}
+                                        {isKeyRequired
+                                            ? editingId
+                                                ? '(leave blank to keep current)'
+                                                : '(required)'
+                                            : '(optional)'}
+                                    </label>
+                                    <div className="relative flex items-center">
+                                        <input
+                                            id="prov-api-key"
+                                            type={showKey ? 'text' : 'password'}
+                                            required={!editingId && isKeyRequired}
+                                            value={form.data.api_key}
+                                            onChange={(e) => {
+                                                setDraftTestResult(null);
+                                                form.setData('api_key', e.target.value);
+                                            }}
+                                            placeholder={apiKeyPlaceholderFor(
+                                                form.data.provider,
+                                                selectedPreset,
+                                                Boolean(editingId),
+                                            )}
+                                            className="w-full rounded-lg border border-line-strong py-2 pr-11 pl-3 font-mono text-[12px]"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowKey((prev) => !prev)}
+                                            aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                                            className="absolute right-1.5 inline-flex size-8 items-center justify-center rounded text-muted hover:text-ink"
+                                        >
+                                            {showKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                                        </button>
+                                    </div>
+                                    {form.errors.api_key && (
+                                        <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                            {form.errors.api_key}
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+
+                            <div>
+                                <div className="mb-1 flex items-center justify-between gap-2">
                                     <label
                                         htmlFor="prov-model"
                                         className="text-[12px] font-semibold text-ink-secondary"
@@ -807,7 +1210,7 @@ export default function ProvidersIndex({
                                         type="button"
                                         disabled={modelsLoading}
                                         onClick={() => void fetchLiveModels()}
-                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-forest hover:text-forest-dark disabled:opacity-50"
+                                        className="inline-flex min-h-7 items-center gap-1 rounded px-1.5 text-[12px] font-semibold text-forest hover:bg-soft-forest hover:text-forest-dark disabled:opacity-50"
                                     >
                                         <RefreshCw className={`size-3 ${modelsLoading ? 'animate-spin' : ''}`} />
                                         Fetch live models
@@ -817,7 +1220,10 @@ export default function ProvidersIndex({
                                     id="prov-model"
                                     required
                                     value={form.data.model_name}
-                                    onChange={(e) => form.setData('model_name', e.target.value)}
+                                    onChange={(e) => {
+                                        setDraftTestResult(null);
+                                        form.setData('model_name', e.target.value);
+                                    }}
                                     placeholder="gpt-4.1-mini"
                                     className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[13px]"
                                 />
@@ -836,6 +1242,7 @@ export default function ProvidersIndex({
                                             }
                                             onChange={(e) => {
                                                 if (e.target.value) {
+                                                    setDraftTestResult(null);
                                                     form.setData('model_name', e.target.value);
                                                 }
                                             }}
@@ -853,13 +1260,17 @@ export default function ProvidersIndex({
                                     </div>
                                 ) : (
                                     suggestedModels.length > 0 && (
-                                        <div className="mt-1.5 flex flex-wrap gap-1">
+                                        <div className="mt-1.5 flex flex-wrap gap-1.5">
                                             {suggestedModels.slice(0, 4).map((m) => (
                                                 <button
                                                     key={m}
                                                     type="button"
-                                                    onClick={() => form.setData('model_name', m)}
-                                                    className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                                                    aria-pressed={form.data.model_name === m}
+                                                    onClick={() => {
+                                                        setDraftTestResult(null);
+                                                        form.setData('model_name', m);
+                                                    }}
+                                                    className={`min-h-7 rounded-md border px-2 py-0.5 font-mono text-[11.5px] transition-colors ${
                                                         form.data.model_name === m
                                                             ? 'border-forest bg-soft-forest text-forest-dark'
                                                             : 'border-line bg-surface-muted text-ink-secondary hover:border-forest/50'
@@ -883,180 +1294,213 @@ export default function ProvidersIndex({
                                 )}
                             </div>
 
-                            <div>
-                                <label
-                                    htmlFor="prov-base-url"
-                                    className="mb-1 block text-[12px] font-semibold text-ink-secondary"
-                                >
-                                    Base URL {form.data.provider === 'openai_compatible' ? '(required)' : '(optional)'}
-                                </label>
-                                <input
-                                    id="prov-base-url"
-                                    value={form.data.base_url}
-                                    onChange={(e) => {
-                                        setActivePreset(null);
-                                        form.setData('base_url', e.target.value);
-                                    }}
-                                    placeholder={currentMeta?.default_base_url || 'https://api.openai.com/v1'}
-                                    className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px]"
-                                />
-                                {selectedPreset?.helperText && (
-                                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
-                                        <span>{selectedPreset.helperText}</span>
-                                        {!selectedPreset.requiresKey &&
-                                            (form.data.base_url.includes('host.docker.internal') ||
-                                                form.data.base_url.includes('localhost')) && (
+                            <details
+                                open={
+                                    Boolean(form.data.daily_request_limit) ||
+                                    Boolean(form.data.daily_token_limit) ||
+                                    Boolean(form.errors.daily_request_limit) ||
+                                    Boolean(form.errors.daily_token_limit) ||
+                                    (isKeylessPreset && Boolean(form.errors.api_key))
+                                }
+                                className="group rounded-xl border border-line bg-surface-subtle/70"
+                            >
+                                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-[12px] font-semibold text-ink-secondary [&::-webkit-details-marker]:hidden">
+                                    <span className="inline-flex items-center gap-1.5">
+                                        <ChevronDown className="size-3.5 text-muted transition-transform group-open:rotate-180" />
+                                        {isKeylessPreset
+                                            ? 'Advanced: optional auth & daily limits'
+                                            : 'Advanced: UTC daily usage limits'}
+                                    </span>
+                                    {(form.data.daily_request_limit || form.data.daily_token_limit) && (
+                                        <span className="rounded bg-soft-forest px-1.5 py-0.5 font-mono text-[11px] text-forest-dark">
+                                            Caps active
+                                        </span>
+                                    )}
+                                </summary>
+                                <div className="space-y-3 border-t border-line px-3 py-3">
+                                    {isKeylessPreset && (
+                                        <div>
+                                            <label
+                                                htmlFor="prov-api-key"
+                                                className="mb-1 block text-[12px] font-semibold text-ink-secondary"
+                                            >
+                                                Optional bearer token / API key
+                                            </label>
+                                            <div className="relative flex items-center">
+                                                <input
+                                                    id="prov-api-key"
+                                                    type={showKey ? 'text' : 'password'}
+                                                    value={form.data.api_key}
+                                                    onChange={(e) => {
+                                                        setDraftTestResult(null);
+                                                        form.setData('api_key', e.target.value);
+                                                    }}
+                                                    placeholder={apiKeyPlaceholderFor(
+                                                        form.data.provider,
+                                                        selectedPreset,
+                                                        Boolean(editingId),
+                                                    )}
+                                                    className="w-full rounded-lg border border-line-strong bg-surface py-2 pr-11 pl-3 font-mono text-[12px]"
+                                                />
                                                 <button
                                                     type="button"
-                                                    onClick={toggleLocalHost}
-                                                    className="font-semibold text-forest hover:text-forest-dark"
+                                                    onClick={() => setShowKey((prev) => !prev)}
+                                                    aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                                                    className="absolute right-1.5 inline-flex size-8 items-center justify-center rounded text-muted hover:text-ink"
                                                 >
-                                                    Switch to{' '}
-                                                    {form.data.base_url.includes('host.docker.internal')
-                                                        ? 'localhost'
-                                                        : 'host.docker.internal'}
+                                                    {showKey ? (
+                                                        <EyeOff className="size-4" />
+                                                    ) : (
+                                                        <Eye className="size-4" />
+                                                    )}
                                                 </button>
+                                            </div>
+                                            {form.errors.api_key && (
+                                                <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                                    {form.errors.api_key}
+                                                </p>
                                             )}
+                                        </div>
+                                    )}
+
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label
+                                                htmlFor="prov-daily-req-limit"
+                                                className="mb-1 block text-[12px] font-semibold text-ink-secondary"
+                                            >
+                                                Daily request cap
+                                            </label>
+                                            <input
+                                                id="prov-daily-req-limit"
+                                                type="number"
+                                                min={1}
+                                                step={1}
+                                                value={form.data.daily_request_limit ?? ''}
+                                                onChange={(e) => {
+                                                    const raw = e.target.value.trim();
+                                                    if (raw === '') {
+                                                        form.setData('daily_request_limit', null);
+                                                        return;
+                                                    }
+                                                    const parsed = Number.parseInt(raw, 10);
+                                                    form.setData(
+                                                        'daily_request_limit',
+                                                        Number.isFinite(parsed) && parsed > 0 ? parsed : null,
+                                                    );
+                                                }}
+                                                placeholder="Unlimited"
+                                                className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-[12px] tabular-nums"
+                                            />
+                                            {form.errors.daily_request_limit && (
+                                                <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                                    {form.errors.daily_request_limit}
+                                                </p>
+                                            )}
+                                        </div>
+                                        <div>
+                                            <label
+                                                htmlFor="prov-daily-tok-limit"
+                                                className="mb-1 block text-[12px] font-semibold text-ink-secondary"
+                                            >
+                                                Daily token cap
+                                            </label>
+                                            <input
+                                                id="prov-daily-tok-limit"
+                                                type="number"
+                                                min={1}
+                                                step={1}
+                                                value={form.data.daily_token_limit ?? ''}
+                                                onChange={(e) => {
+                                                    const raw = e.target.value.trim();
+                                                    if (raw === '') {
+                                                        form.setData('daily_token_limit', null);
+                                                        return;
+                                                    }
+                                                    const parsed = Number.parseInt(raw, 10);
+                                                    form.setData(
+                                                        'daily_token_limit',
+                                                        Number.isFinite(parsed) && parsed > 0 ? parsed : null,
+                                                    );
+                                                }}
+                                                placeholder="Unlimited"
+                                                className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 font-mono text-[12px] tabular-nums"
+                                            />
+                                            {form.errors.daily_token_limit && (
+                                                <p role="alert" className="mt-1 text-[12px] text-crimson">
+                                                    {form.errors.daily_token_limit}
+                                                </p>
+                                            )}
+                                        </div>
                                     </div>
-                                )}
-                                {form.errors.base_url && (
-                                    <p role="alert" className="mt-1 text-[12px] text-crimson">
-                                        {form.errors.base_url}
+                                    <p className="text-[11px] text-muted">
+                                        Leave blank for unlimited. When reached, CreatorOS falls back to the next active
+                                        provider.
                                     </p>
-                                )}
-                            </div>
+                                </div>
+                            </details>
 
-                            <div>
-                                <label
-                                    htmlFor="prov-api-key"
-                                    className="mb-1 block text-[12px] font-semibold text-ink-secondary"
-                                >
-                                    API key{' '}
-                                    {currentMeta?.requires_api_key
-                                        ? editingId
-                                            ? '(leave blank to keep current)'
-                                            : '(required)'
-                                        : selectedPreset?.requiresKey === true
-                                          ? editingId
-                                              ? '(leave blank to keep current)'
-                                              : '(required for this host)'
-                                          : selectedPreset?.requiresKey === false || form.data.provider === 'ollama'
-                                            ? '(optional — not needed for local server)'
-                                            : '(optional)'}
+                            <div className="space-y-1">
+                                <label className="flex items-center gap-2 text-[13px] text-ink-secondary">
+                                    <input
+                                        type="checkbox"
+                                        checked={form.data.is_default}
+                                        onChange={(e) => form.setData('is_default', e.target.checked)}
+                                        className="size-4 rounded accent-forest"
+                                    />
+                                    <span>Set as workspace default provider</span>
                                 </label>
-                                <div className="relative flex items-center">
-                                    <input
-                                        id="prov-api-key"
-                                        type={showKey ? 'text' : 'password'}
-                                        value={form.data.api_key}
-                                        onChange={(e) => form.setData('api_key', e.target.value)}
-                                        placeholder={editingId ? '•••••••• (unchanged)' : 'sk-...'}
-                                        className="w-full rounded-lg border border-line-strong py-2 pr-11 pl-3 font-mono text-[12px]"
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowKey((prev) => !prev)}
-                                        aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                                        className="absolute right-1.5 inline-flex size-8 items-center justify-center rounded text-muted hover:text-ink"
-                                    >
-                                        {showKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                                    </button>
-                                </div>
-                                {form.errors.api_key && (
-                                    <p role="alert" className="mt-1 text-[12px] text-crimson">
-                                        {form.errors.api_key}
-                                    </p>
-                                )}
+                                {form.data.is_default &&
+                                    activeDefaultProvider &&
+                                    activeDefaultProvider.id !== editingId && (
+                                        <p className="pl-6 text-[11.5px] font-medium text-amber">
+                                            Replaces {activeDefaultProvider.display_name} as the workspace default.
+                                        </p>
+                                    )}
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label
-                                        htmlFor="prov-daily-req-limit"
-                                        className="mb-1 block text-[12px] font-semibold text-ink-secondary"
-                                    >
-                                        Daily request cap
-                                    </label>
-                                    <input
-                                        id="prov-daily-req-limit"
-                                        type="number"
-                                        min={1}
-                                        step={1}
-                                        value={form.data.daily_request_limit ?? ''}
-                                        onChange={(e) => {
-                                            const raw = e.target.value.trim();
-                                            if (raw === '') {
-                                                form.setData('daily_request_limit', null);
-                                                return;
-                                            }
-                                            const parsed = Number.parseInt(raw, 10);
-                                            form.setData(
-                                                'daily_request_limit',
-                                                Number.isFinite(parsed) && parsed > 0 ? parsed : null,
-                                            );
-                                        }}
-                                        placeholder="Unlimited"
-                                        className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px] tabular-nums"
-                                    />
-                                </div>
-                                <div>
-                                    <label
-                                        htmlFor="prov-daily-tok-limit"
-                                        className="mb-1 block text-[12px] font-semibold text-ink-secondary"
-                                    >
-                                        Daily token cap
-                                    </label>
-                                    <input
-                                        id="prov-daily-tok-limit"
-                                        type="number"
-                                        min={1000}
-                                        step={1000}
-                                        value={form.data.daily_token_limit ?? ''}
-                                        onChange={(e) => {
-                                            const raw = e.target.value.trim();
-                                            if (raw === '') {
-                                                form.setData('daily_token_limit', null);
-                                                return;
-                                            }
-                                            const parsed = Number.parseInt(raw, 10);
-                                            form.setData(
-                                                'daily_token_limit',
-                                                Number.isFinite(parsed) && parsed > 0 ? parsed : null,
-                                            );
-                                        }}
-                                        placeholder="Unlimited"
-                                        className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px] tabular-nums"
-                                    />
-                                </div>
+                            {draftTestResult && (
+                                <p
+                                    role={draftTestResult.ok ? 'status' : 'alert'}
+                                    className={`rounded-lg border px-3 py-2 text-[12px] font-medium ${
+                                        draftTestResult.ok
+                                            ? 'border-forest/25 bg-soft-forest text-forest-dark'
+                                            : 'border-crimson/25 bg-soft-crimson text-crimson'
+                                    }`}
+                                >
+                                    {draftTestResult.text}
+                                </p>
+                            )}
+
+                            <div className="flex flex-wrap gap-2">
+                                <button
+                                    type="button"
+                                    disabled={draftTesting || form.processing}
+                                    onClick={() => void testDraftConnection()}
+                                    className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3.5 py-2 text-[13px] font-semibold text-ink-secondary hover:border-forest hover:text-forest-dark disabled:opacity-60"
+                                >
+                                    {draftTesting ? (
+                                        <Loader2 className="size-4 animate-spin" />
+                                    ) : (
+                                        <Zap className="size-4 text-forest" />
+                                    )}
+                                    <span>{draftTesting ? 'Testing…' : 'Test connection'}</span>
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={form.processing}
+                                    className="inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-forest px-4 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
+                                >
+                                    {form.processing ? (
+                                        <Loader2 className="size-4 animate-spin" />
+                                    ) : (
+                                        <Sparkles className="size-4" />
+                                    )}
+                                    <span>
+                                        {form.processing ? 'Saving…' : editingId ? 'Save provider' : 'Add provider'}
+                                    </span>
+                                </button>
                             </div>
-                            <p className="-mt-1.5 text-[11px] text-muted">
-                                Optional UTC daily limits. When reached, CreatorOS falls back to the next active key.
-                            </p>
-
-                            <label className="flex items-center gap-2 text-[13px] text-ink-secondary">
-                                <input
-                                    type="checkbox"
-                                    checked={form.data.is_default}
-                                    onChange={(e) => form.setData('is_default', e.target.checked)}
-                                    className="size-4 rounded accent-forest"
-                                />
-                                <span>Set as workspace default provider</span>
-                            </label>
-
-                            <button
-                                type="submit"
-                                disabled={form.processing}
-                                className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-forest px-4 py-2 text-[13px] font-semibold text-white hover:bg-forest-dark disabled:opacity-60"
-                            >
-                                {form.processing ? (
-                                    <Loader2 className="size-4 animate-spin" />
-                                ) : (
-                                    <Sparkles className="size-4" />
-                                )}
-                                <span>
-                                    {form.processing ? 'Saving…' : editingId ? 'Save provider' : 'Add provider'}
-                                </span>
-                            </button>
                         </form>
                     </section>
                 )}

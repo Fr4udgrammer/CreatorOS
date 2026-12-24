@@ -563,3 +563,105 @@ func TestOpenAICompatibleGroundedWebResearchAndWebFlashError(t *testing.T) {
 		AssertJSONPath("research_brief.citations.0.url", "https://doi.org/10.1000/battery-cold-physics").
 		AssertJSONPath("research_brief.citations.2.url", "https://en.wikipedia.org/wiki/Lithium-ion_battery")
 }
+
+func TestColabTunnelDiscoveryAndCompletion(t *testing.T) {
+	client := tests.New(t)
+	editor := client.Create(factories.User)
+
+	// OpenAI-compatible (e.g. Google Colab) requires an explicit Base URL
+	client.ActingAs(&editor).PostJSON("/api/v1/ai-providers", map[string]any{
+		"provider":     "openai_compatible",
+		"display_name": "Google Colab",
+		"model_name":   "qwen2.5:7b",
+		"base_url":     "",
+	}).AssertUnprocessable()
+
+	client.ActingAs(&editor).PostJSON("/api/v1/ai-providers/models", map[string]any{
+		"provider": "openai_compatible",
+		"base_url": "",
+	}).AssertUnprocessable()
+
+	var sawNgrokHeaderOnModels bool
+	var sawNgrokHeaderOnChat bool
+
+	httpclienttest.New(client).
+		Respond("demo-colab.trycloudflare.com/v1/models", httpclienttest.JSON(map[string]any{
+			"data": []map[string]any{
+				{"id": "qwen2.5:7b"},
+				{"id": "llama3.1:8b"},
+			},
+		})).
+		Respond("demo-colab.trycloudflare.com/v1/chat/completions", httpclienttest.JSON(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `{"ok": true}`}},
+			},
+			"usage": map[string]any{"total_tokens": 12},
+		})).
+		Respond("demo-colab.ngrok-free.app/models", httpclienttest.Status(http.StatusNotFound)).
+		Respond("demo-colab.ngrok-free.app/v1/models", httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
+			if req.Header.Get("ngrok-skip-browser-warning") == "true" {
+				sawNgrokHeaderOnModels = true
+			}
+			return httpclienttest.JSON(map[string]any{
+				"data": []map[string]any{
+					{"id": "gemma3:12b"},
+				},
+			})
+		})).
+		Respond("demo-colab.ngrok-free.app/chat/completions", httpclienttest.Status(http.StatusNotFound)).
+		Respond("demo-colab.ngrok-free.app/v1/chat/completions", httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
+			if req.Header.Get("ngrok-skip-browser-warning") == "true" {
+				sawNgrokHeaderOnChat = true
+			}
+			return httpclienttest.JSON(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": `{"ok": true}`}},
+				},
+				"usage": map[string]any{"total_tokens": 15},
+			})
+		}))
+
+	// 1. Cloudflare quick tunnel with /v1 and no API key
+	client.ActingAs(&editor).PostJSON("/api/v1/ai-providers/models", map[string]any{
+		"provider": "openai_compatible",
+		"base_url": "https://demo-colab.trycloudflare.com/v1",
+	}).AssertOK().AssertJSONPath("models.0", "qwen2.5:7b")
+
+	cfProvID := client.ActingAs(&editor).PostJSON("/api/v1/ai-providers", map[string]any{
+		"provider":     "openai_compatible",
+		"display_name": "Google Colab",
+		"model_name":   "qwen2.5:7b",
+		"base_url":     "https://demo-colab.trycloudflare.com/v1",
+		"is_default":   true,
+	}).AssertCreated().JSON[struct {
+		Provider models.PublicAIProvider `json:"provider"`
+	}]().Provider.ID.String()
+
+	client.ActingAs(&editor).PostJSON("/api/v1/ai-providers/"+cfProvID+"/test", nil).
+		AssertOK().
+		AssertJSONPath("result.ok", true)
+
+	// 2. Ngrok tunnel without /v1 sends ngrok-skip-browser-warning and falls back to /v1/*
+	client.ActingAs(&editor).PostJSON("/api/v1/ai-providers/models", map[string]any{
+		"provider": "openai_compatible",
+		"base_url": "https://demo-colab.ngrok-free.app",
+	}).AssertOK().AssertJSONPath("models.0", "gemma3:12b")
+
+	ngrokProvID := client.ActingAs(&editor).PostJSON("/api/v1/ai-providers", map[string]any{
+		"provider":     "openai_compatible",
+		"display_name": "Colab Ngrok",
+		"model_name":   "gemma3:12b",
+		"base_url":     "https://demo-colab.ngrok-free.app",
+		"is_default":   false,
+	}).AssertCreated().JSON[struct {
+		Provider models.PublicAIProvider `json:"provider"`
+	}]().Provider.ID.String()
+
+	client.ActingAs(&editor).PostJSON("/api/v1/ai-providers/"+ngrokProvID+"/test", nil).
+		AssertOK().
+		AssertJSONPath("result.ok", true)
+
+	if !sawNgrokHeaderOnModels || !sawNgrokHeaderOnChat {
+		t.Fatalf("expected ngrok-skip-browser-warning header on models (%v) and chat (%v)", sawNgrokHeaderOnModels, sawNgrokHeaderOnChat)
+	}
+}

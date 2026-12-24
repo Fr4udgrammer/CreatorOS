@@ -30,19 +30,47 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
     const titleId = useId();
     const descId = useId();
+    const dialogRef = useRef<HTMLDivElement | null>(null);
     const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+    const previousFocusRef = useRef<HTMLElement | null>(null);
 
     useEffect(() => {
         if (!open) return;
+        previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const previousOverflow = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
         const frame = window.requestAnimationFrame(() => cancelBtnRef.current?.focus());
+
+        function getFocusable(): HTMLElement[] {
+            if (!dialogRef.current) return [];
+            const nodes = dialogRef.current.querySelectorAll<HTMLElement>(
+                'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+            return Array.from(nodes).filter((el) => el.offsetParent !== null);
+        }
 
         function onKeyDown(e: KeyboardEvent) {
             if (e.key === 'Escape' && !loading) {
                 e.preventDefault();
                 e.stopPropagation();
                 onCancel();
+                return;
+            }
+            if (e.key === 'Tab') {
+                const focusable = getFocusable();
+                if (focusable.length === 0) return;
+                const first = focusable[0];
+                const last = focusable[focusable.length - 1];
+                const active = document.activeElement;
+                if (e.shiftKey) {
+                    if (active === first || !dialogRef.current?.contains(active)) {
+                        e.preventDefault();
+                        last.focus();
+                    }
+                } else if (active === last || !dialogRef.current?.contains(active)) {
+                    e.preventDefault();
+                    first.focus();
+                }
             }
         }
         window.addEventListener('keydown', onKeyDown, true);
@@ -50,6 +78,10 @@ export function ConfirmDialog({
             window.cancelAnimationFrame(frame);
             document.body.style.overflow = previousOverflow;
             window.removeEventListener('keydown', onKeyDown, true);
+            const prev = previousFocusRef.current;
+            if (prev && prev.isConnected) {
+                prev.focus();
+            }
         };
     }, [open, loading, onCancel]);
 
@@ -79,6 +111,7 @@ export function ConfirmDialog({
             }}
         >
             <div
+                ref={dialogRef}
                 role="alertdialog"
                 aria-modal="true"
                 aria-labelledby={titleId}

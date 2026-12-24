@@ -1,5 +1,18 @@
 import { Head, router, useForm, usePage } from '@inertiajs/react';
-import { Activity, ExternalLink, Loader2, Plus, Power, Puzzle, Settings2, Star, Trash2, Zap } from 'lucide-react';
+import {
+    Activity,
+    Check,
+    Copy,
+    ExternalLink,
+    Loader2,
+    Plus,
+    Power,
+    Puzzle,
+    Settings2,
+    Star,
+    Trash2,
+    Zap,
+} from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { OverflowMenu, type OverflowMenuItem } from '../../components/OverflowMenu';
@@ -49,10 +62,130 @@ const ELEVENLABS_MODELS = [
     { id: 'eleven_monolingual_v1', label: 'English v1 (Classic)' },
 ];
 
+const COLAB_RESOLUTION_PRESETS = [
+    { id: '720x480', width: '720', height: '480', label: '720 × 480 (16:9 Fast — T4 / L4)' },
+    { id: '848x480', width: '848', height: '480', label: '848 × 480 (16:9 Wide — L4 / A100)' },
+    { id: '480x720', width: '480', height: '720', label: '480 × 720 (9:16 Shorts)' },
+    { id: '512x512', width: '512', height: '512', label: '512 × 512 (1:1 Square)' },
+];
+
+const COLAB_FRAME_PRESETS = [
+    { id: '25', label: '25 frames (~3.1s @ 8fps — fast)' },
+    { id: '33', label: '33 frames (~4.1s @ 8fps)' },
+    { id: '49', label: '49 frames (~6.1s @ 8fps — L4/A100)' },
+];
+
+const COLAB_LOOP_MODES = [
+    { id: 'pingpong', label: 'Smooth ping-pong loop (forward ↔ reverse)' },
+    { id: 'slowmo_loop', label: 'Gentle slow-motion + loop' },
+];
+
+const COLAB_VIDEO_SERVER_CELL = `# Run in Google Colab (GPU runtime + Google Drive mounted at /content/drive):
+!pip install -q fastapi uvicorn pydantic imageio[ffmpeg]
+!wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O /usr/local/bin/cloudflared && chmod +x /usr/local/bin/cloudflared
+
+import gc, os, queue, re, secrets, subprocess, threading, time, uuid
+from pathlib import Path
+import torch, uvicorn
+from diffusers import HunyuanVideoPipeline
+from diffusers.utils import export_to_video
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+MODEL_PATH = "/content/drive/MyDrive/AI_Models/HunyuanVideo"
+API_KEY = os.environ.get("API_KEY", "")  # Optional: paste your generated API_KEY here
+PORT = 8787
+OUT_DIR = Path("/tmp/creatoros_video_jobs"); OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+pipe = HunyuanVideoPipeline.from_pretrained(MODEL_PATH, torch_dtype=torch.float16)
+pipe.enable_model_cpu_offload()
+if hasattr(pipe, "vae"): pipe.vae.enable_tiling()
+
+app = FastAPI()
+jobs, lock, q, active_id, cancels = {}, threading.Lock(), queue.Queue(), None, set()
+
+class GenReq(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    width: int = 720; height: int = 480; num_frames: int = 25; fps: int = 8
+    num_inference_steps: int = 20; guidance_scale: float = 6.0; seed: int | None = None
+
+def auth(authorization: str | None = Header(default=None)):
+    if not API_KEY: return
+    tok = (authorization or "").replace("Bearer ", "").replace("bearer ", "").strip()
+    if not secrets.compare_digest(tok, API_KEY): raise HTTPException(401, "Unauthorized")
+
+def worker():
+    global active_id
+    while True:
+        jid = q.get()
+        with lock:
+            j = jobs.get(jid)
+            if not j or jid in cancels: q.task_done(); continue
+            j["status"], j["started_at"], active_id = "running", time.time(), jid
+        try:
+            r = j["req"]; frames_n = 4 * max(2, round((r.num_frames - 1) / 4)) + 1
+            gen = torch.Generator("cpu").manual_seed(r.seed) if r.seed is not None else None
+            def cb(_p, step, _t, kw):
+                if jid in cancels: raise RuntimeError("cancelled")
+                with lock: j["step"], j["progress"] = step + 1, round((step + 1) / max(1, r.num_inference_steps), 3)
+                return kw
+            out = pipe(prompt=r.prompt, width=(r.width//16)*16, height=(r.height//16)*16, num_frames=frames_n, num_inference_steps=r.num_inference_steps, guidance_scale=r.guidance_scale, generator=gen, callback_on_step_end=cb).frames[0]
+            mp4 = OUT_DIR / f"{jid}.mp4"; export_to_video(out, str(mp4), fps=r.fps)
+            with lock: j["status"], j["progress"], j["path"], j["finished_at"] = "succeeded", 1.0, str(mp4), time.time()
+        except Exception as e:
+            with lock: j["status"], j["error"], j["finished_at"] = ("cancelled" if jid in cancels else "failed"), str(e)[:600], time.time()
+        finally:
+            cancels.discard(jid); active_id = None; gc.collect(); torch.cuda.empty_cache(); q.task_done()
+
+@app.get("/health", dependencies=[Depends(auth)])
+def health():
+    props = torch.cuda.get_device_properties(0) if torch.cuda.is_available() else None
+    return {"ok": True, "status": "ready", "model": os.path.basename(MODEL_PATH), "gpu": props.name if props else "CPU", "vram_gb": round(props.total_memory/1024**3, 1) if props else 0, "busy": active_id is not None}
+
+@app.post("/v1/videos/generations", status_code=202, dependencies=[Depends(auth)])
+def submit(req: GenReq):
+    jid = uuid.uuid4().hex
+    with lock: jobs[jid] = {"job_id": jid, "status": "queued", "step": 0, "total_steps": req.num_inference_steps, "progress": 0.0, "error": None, "path": None, "started_at": None, "finished_at": None, "req": req}
+    q.put(jid); return {"job_id": jid, "status": "queued", "model": os.path.basename(MODEL_PATH)}
+
+@app.get("/v1/videos/generations/{jid}", dependencies=[Depends(auth)])
+def status(jid: str):
+    with lock:
+        j = jobs.get(jid)
+        if not j: raise HTTPException(404, "Not found")
+        return {k: j[k] for k in ("job_id", "status", "step", "total_steps", "progress", "error")} | {"model": os.path.basename(MODEL_PATH)}
+
+@app.get("/v1/videos/generations/{jid}/download", dependencies=[Depends(auth)])
+def download(jid: str):
+    with lock:
+        j = jobs.get(jid)
+        if not j or j["status"] != "succeeded" or not j["path"]: raise HTTPException(409, "Not ready")
+        return FileResponse(j["path"], media_type="video/mp4")
+
+@app.delete("/v1/videos/generations/{jid}", dependencies=[Depends(auth)])
+def cancel(jid: str):
+    cancels.add(jid); return {"cancelled": True}
+
+threading.Thread(target=worker, daemon=True).start()
+threading.Thread(target=lambda: uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning"), daemon=True).start()
+time.sleep(2)
+subprocess.Popen(["cloudflared", "tunnel", "--url", f"http://127.0.0.1:{PORT}", "--http-host-header", f"localhost:{PORT}"], stdout=open("/tmp/cf_vid.log", "w"), stderr=subprocess.STDOUT)
+for _ in range(35):
+    time.sleep(1)
+    m = re.search(r"https://[a-z0-9-]+\\.trycloudflare\\.com", open("/tmp/cf_vid.log").read())
+    if m: print("CreatorOS Colab Video Server URL:", m.group(0)); break`;
+
 interface ElevenLabsVoice {
     voice_id: string;
     name: string;
     category?: string;
+}
+
+function cfgText(value: unknown, fallback: string): string {
+    if (typeof value === 'string' && value.trim() !== '') return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    return fallback;
 }
 
 export default function PluginsIndex({ plugins, catalog, executions, deliveries }: Props) {
@@ -64,9 +197,17 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
     const [testResults, setTestResults] = useState<Record<string, { ok: boolean; text: string }>>({});
     const [discoveredVoices, setDiscoveredVoices] = useState<Record<string, ElevenLabsVoice[]>>({});
     const [editingId, setEditingId] = useState<string | null>(null);
+    const [editEndpoint, setEditEndpoint] = useState('');
     const [editSecret, setEditSecret] = useState('');
     const [editVoiceId, setEditVoiceId] = useState('');
     const [editModelId, setEditModelId] = useState('eleven_multilingual_v2');
+    const [editColabModel, setEditColabModel] = useState('HunyuanVideo');
+    const [editColabRes, setEditColabRes] = useState('720x480');
+    const [editColabFrames, setEditColabFrames] = useState('25');
+    const [editColabFps, setEditColabFps] = useState('8');
+    const [editColabSteps, setEditColabSteps] = useState('20');
+    const [editColabLoop, setEditColabLoop] = useState('pingpong');
+    const [copiedColabCell, setCopiedColabCell] = useState(false);
     const [savingEdit, setSavingEdit] = useState(false);
     const [localToast, setLocalToast] = useState<LocalToastValue>(null);
     const [telemetryTab, setTelemetryTab] = useState<'executions' | 'webhooks'>('executions');
@@ -91,9 +232,30 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
         config: {
             voice_id: 'JBFqnCBsd6RMkjVDRZzb',
             model_id: 'eleven_multilingual_v2',
+            model_name: 'HunyuanVideo',
+            width: '720',
+            height: '480',
+            num_frames: '25',
+            fps: '8',
+            num_inference_steps: '20',
+            loop_mode: 'pingpong',
         },
         is_default: false,
     });
+
+    async function copyColabServerCell() {
+        try {
+            await navigator.clipboard.writeText(COLAB_VIDEO_SERVER_CELL);
+            setCopiedColabCell(true);
+            setLocalToast({ message: 'Colab GPU video server cell copied to clipboard.' });
+            window.setTimeout(() => setCopiedColabCell(false), 2000);
+        } catch {
+            setLocalToast({
+                message: 'Could not copy automatically. Select and copy the cell manually.',
+                isError: true,
+            });
+        }
+    }
 
     function resolveVoiceLabel(pluginId: string, voiceId: string): string {
         const discovered = discoveredVoices[pluginId]?.find((v) => v.voice_id === voiceId);
@@ -110,10 +272,32 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
 
     function handleCreate(e: FormEvent) {
         e.preventDefault();
-        form.transform((data) => ({
-            ...data,
-            config: data.driver === 'elevenlabs' ? data.config : {},
-        }));
+        form.transform((data) => {
+            if (data.driver === 'elevenlabs') {
+                return {
+                    ...data,
+                    config: {
+                        voice_id: data.config.voice_id || 'JBFqnCBsd6RMkjVDRZzb',
+                        model_id: data.config.model_id || 'eleven_multilingual_v2',
+                    },
+                };
+            }
+            if (data.driver === 'colab_video') {
+                return {
+                    ...data,
+                    config: {
+                        model_name: data.config.model_name || 'HunyuanVideo',
+                        width: Number.parseInt(data.config.width || '720', 10) || 720,
+                        height: Number.parseInt(data.config.height || '480', 10) || 480,
+                        num_frames: Number.parseInt(data.config.num_frames || '25', 10) || 25,
+                        fps: Number.parseInt(data.config.fps || '8', 10) || 8,
+                        num_inference_steps: Number.parseInt(data.config.num_inference_steps || '20', 10) || 20,
+                        loop_mode: data.config.loop_mode || 'pingpong',
+                    },
+                };
+            }
+            return { ...data, config: {} };
+        });
         form.post('/plugins', {
             preserveScroll: true,
             onSuccess: () => {
@@ -133,6 +317,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
             return;
         }
         setEditingId(p.id);
+        setEditEndpoint(p.endpoint_url || '');
         setEditSecret('');
         setEditVoiceId(
             typeof p.config?.voice_id === 'string' && p.config.voice_id ? p.config.voice_id : 'JBFqnCBsd6RMkjVDRZzb',
@@ -140,23 +325,54 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
         setEditModelId(
             typeof p.config?.model_id === 'string' && p.config.model_id ? p.config.model_id : 'eleven_multilingual_v2',
         );
+        setEditColabModel(cfgText(p.config?.model_name, 'HunyuanVideo'));
+        const w = cfgText(p.config?.width, '720');
+        const h = cfgText(p.config?.height, '480');
+        const resKey = `${w}x${h}`;
+        setEditColabRes(COLAB_RESOLUTION_PRESETS.some((r) => r.id === resKey) ? resKey : '720x480');
+        setEditColabFrames(cfgText(p.config?.num_frames, '25'));
+        setEditColabFps(cfgText(p.config?.fps, '8'));
+        setEditColabSteps(cfgText(p.config?.num_inference_steps, '20'));
+        setEditColabLoop(p.config?.loop_mode === 'slowmo_loop' ? 'slowmo_loop' : 'pingpong');
     }
 
     function savePluginEdit(p: PublicPlugin) {
         setSavingEdit(true);
-        const existingCfg: Record<string, string> = {};
+        const existingCfg: Record<string, string | number | boolean> = {};
         for (const [k, v] of Object.entries(p.config || {})) {
-            if (typeof v === 'string') {
+            if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
                 existingCfg[k] = v;
             }
         }
-        const payload: { config: Record<string, string>; secret?: string } = {
-            config: {
-                ...existingCfg,
-                voice_id: editVoiceId.trim() || 'JBFqnCBsd6RMkjVDRZzb',
-                model_id: editModelId.trim() || 'eleven_multilingual_v2',
-            },
+        const payload: {
+            endpoint_url?: string;
+            config: Record<string, string | number | boolean>;
+            secret?: string;
+        } = {
+            config:
+                p.driver === 'colab_video'
+                    ? (() => {
+                          const [wStr, hStr] = editColabRes.split('x');
+                          return {
+                              ...existingCfg,
+                              model_name: editColabModel.trim() || 'HunyuanVideo',
+                              width: Number.parseInt(wStr || '720', 10) || 720,
+                              height: Number.parseInt(hStr || '480', 10) || 480,
+                              num_frames: Number.parseInt(editColabFrames || '25', 10) || 25,
+                              fps: Number.parseInt(editColabFps || '8', 10) || 8,
+                              num_inference_steps: Number.parseInt(editColabSteps || '20', 10) || 20,
+                              loop_mode: editColabLoop === 'slowmo_loop' ? 'slowmo_loop' : 'pingpong',
+                          };
+                      })()
+                    : {
+                          ...existingCfg,
+                          voice_id: editVoiceId.trim() || 'JBFqnCBsd6RMkjVDRZzb',
+                          model_id: editModelId.trim() || 'eleven_multilingual_v2',
+                      },
         };
+        if (p.driver === 'colab_video' && editEndpoint.trim() !== '') {
+            payload.endpoint_url = editEndpoint.trim();
+        }
         if (editSecret.trim() !== '') {
             payload.secret = editSecret.trim();
         }
@@ -193,7 +409,15 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                 if (Array.isArray(body.details?.voices)) {
                     setDiscoveredVoices((prev) => ({ ...prev, [p.id]: body.details.voices }));
                 }
-                const suffix = typeof voicesCount === 'number' ? ` · ${voicesCount} voices` : '';
+                const gpuName = typeof body.details?.gpu === 'string' ? body.details.gpu : '';
+                const modelName = typeof body.details?.model === 'string' ? body.details.model : '';
+                const colabSuffix = [gpuName, modelName].filter(Boolean).join(' · ');
+                const suffix =
+                    typeof voicesCount === 'number'
+                        ? ` · ${voicesCount} voices`
+                        : colabSuffix
+                          ? ` · ${colabSuffix}`
+                          : '';
                 setTestResults((prev) => ({
                     ...prev,
                     [p.id]: { ok: true, text: `Healthy (${body.latency_ms}ms${suffix})` },
@@ -276,31 +500,58 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                 {canEdit && (
                                     <div className="mt-4 flex items-center justify-between gap-2 border-t border-line pt-3">
                                         <span className="truncate font-mono text-[11px] text-muted">
-                                            {tpl.default_endpoint}
+                                            {tpl.default_endpoint ||
+                                                (tpl.driver === 'colab_video'
+                                                    ? 'https://xxxx.trycloudflare.com'
+                                                    : 'Custom URL')}
                                         </span>
                                         <button
                                             type="button"
                                             disabled={isPending(installKey)}
                                             onClick={() => {
+                                                if (tpl.driver === 'colab_video') {
+                                                    form.setData((prev) => ({
+                                                        ...prev,
+                                                        slug: isInstalled ? `${tpl.slug}-2` : tpl.slug,
+                                                        name: tpl.name,
+                                                        category: tpl.category,
+                                                        driver: 'colab_video',
+                                                        endpoint_url: '',
+                                                        secret: '',
+                                                        config: {
+                                                            ...prev.config,
+                                                            model_name: 'HunyuanVideo',
+                                                            width: '720',
+                                                            height: '480',
+                                                            num_frames: '25',
+                                                            fps: '8',
+                                                            num_inference_steps: '20',
+                                                            loop_mode: 'pingpong',
+                                                        },
+                                                        is_default: false,
+                                                    }));
+                                                    window.requestAnimationFrame(() => {
+                                                        document.getElementById('pl-url')?.focus();
+                                                    });
+                                                    return;
+                                                }
                                                 if (tpl.driver === 'http_webhook') {
-                                                    form.setData({
+                                                    form.setData((prev) => ({
+                                                        ...prev,
                                                         slug: 'my-custom-plugin',
                                                         name: 'Custom Studio Service',
                                                         category: tpl.category,
                                                         driver: 'http_webhook',
                                                         endpoint_url: tpl.default_endpoint,
                                                         secret: '',
-                                                        config: {
-                                                            voice_id: 'JBFqnCBsd6RMkjVDRZzb',
-                                                            model_id: 'eleven_multilingual_v2',
-                                                        },
                                                         is_default: false,
-                                                    });
+                                                    }));
                                                     document.getElementById('pl-url')?.focus();
                                                     return;
                                                 }
                                                 if (tpl.driver === 'elevenlabs') {
-                                                    form.setData({
+                                                    form.setData((prev) => ({
+                                                        ...prev,
                                                         slug: tpl.slug,
                                                         name: tpl.name,
                                                         category: tpl.category,
@@ -308,11 +559,12 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                         endpoint_url: tpl.default_endpoint,
                                                         secret: '',
                                                         config: {
+                                                            ...prev.config,
                                                             voice_id: 'JBFqnCBsd6RMkjVDRZzb',
                                                             model_id: 'eleven_multilingual_v2',
                                                         },
                                                         is_default: true,
-                                                    });
+                                                    }));
                                                     document.getElementById('pl-secret')?.focus();
                                                     return;
                                                 }
@@ -332,7 +584,9 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                             }`}
                                         >
                                             {isPending(installKey) && <Loader2 className="size-3.5 animate-spin" />}
-                                            {tpl.driver === 'http_webhook' || tpl.driver === 'elevenlabs'
+                                            {tpl.driver === 'http_webhook' ||
+                                            tpl.driver === 'elevenlabs' ||
+                                            tpl.driver === 'colab_video'
                                                 ? isInstalled
                                                     ? 'Add Another →'
                                                     : 'Configure →'
@@ -423,6 +677,31 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                                 </span>{' '}
                                                 · <span className="font-mono">{p.endpoint_url}</span>
                                             </p>
+                                            {p.driver === 'colab_video' && (
+                                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-secondary">
+                                                    <span className="rounded bg-surface-muted px-2 py-0.5">
+                                                        Model:{' '}
+                                                        <strong>
+                                                            {typeof p.config?.model_name === 'string' &&
+                                                            p.config.model_name
+                                                                ? p.config.model_name
+                                                                : 'HunyuanVideo'}
+                                                        </strong>
+                                                    </span>
+                                                    <span className="rounded bg-surface-muted px-2 py-0.5 font-mono">
+                                                        {cfgText(p.config?.width, '720')}×
+                                                        {cfgText(p.config?.height, '480')} ·{' '}
+                                                        {cfgText(p.config?.num_frames, '25')}f @{' '}
+                                                        {cfgText(p.config?.fps, '8')}fps ·{' '}
+                                                        {cfgText(p.config?.num_inference_steps, '20')} steps
+                                                    </span>
+                                                    <span className="rounded bg-surface-muted px-2 py-0.5">
+                                                        {p.config?.loop_mode === 'slowmo_loop'
+                                                            ? 'Slow-mo + loop'
+                                                            : 'Ping-pong loop'}
+                                                    </span>
+                                                </div>
+                                            )}
                                             {p.driver === 'elevenlabs' && (
                                                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-secondary">
                                                     <span className="rounded bg-surface-muted px-2 py-0.5">
@@ -456,7 +735,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
 
                                         {canEdit && (
                                             <div className="flex items-center gap-1.5">
-                                                {p.driver === 'elevenlabs' && (
+                                                {(p.driver === 'elevenlabs' || p.driver === 'colab_video') && (
                                                     <button
                                                         type="button"
                                                         onClick={() => openEdit(p)}
@@ -483,6 +762,194 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                             </div>
                                         )}
                                     </div>
+
+                                    {canEdit && editingId === p.id && p.driver === 'colab_video' && (
+                                        <div className="mt-3 space-y-3 border-t border-line pt-3">
+                                            <div>
+                                                <label
+                                                    htmlFor={`cv-url-${p.id}`}
+                                                    className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                >
+                                                    Colab tunnel URL (update whenever Colab restarts)
+                                                </label>
+                                                <input
+                                                    id={`cv-url-${p.id}`}
+                                                    value={editEndpoint}
+                                                    onChange={(e) => setEditEndpoint(e.target.value)}
+                                                    placeholder="https://xxxx.trycloudflare.com"
+                                                    className="w-full rounded-lg border border-line-strong px-2.5 py-1.5 font-mono text-[12px]"
+                                                />
+                                            </div>
+                                            <div className="grid gap-3 sm:grid-cols-2">
+                                                <div>
+                                                    <label
+                                                        htmlFor={`cv-model-${p.id}`}
+                                                        className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                    >
+                                                        Model name
+                                                    </label>
+                                                    <input
+                                                        id={`cv-model-${p.id}`}
+                                                        value={editColabModel}
+                                                        onChange={(e) => setEditColabModel(e.target.value)}
+                                                        placeholder="HunyuanVideo"
+                                                        className="w-full rounded-lg border border-line-strong px-2.5 py-1.5 font-mono text-[12px]"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label
+                                                        htmlFor={`cv-res-${p.id}`}
+                                                        className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                    >
+                                                        Resolution
+                                                    </label>
+                                                    <select
+                                                        id={`cv-res-${p.id}`}
+                                                        value={editColabRes}
+                                                        onChange={(e) => setEditColabRes(e.target.value)}
+                                                        className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                                    >
+                                                        {COLAB_RESOLUTION_PRESETS.map((r) => (
+                                                            <option key={r.id} value={r.id}>
+                                                                {r.label}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            </div>
+                                            <div className="grid gap-3 sm:grid-cols-3">
+                                                <div>
+                                                    <label
+                                                        htmlFor={`cv-frames-${p.id}`}
+                                                        className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                    >
+                                                        Frames (4n+1)
+                                                    </label>
+                                                    <select
+                                                        id={`cv-frames-${p.id}`}
+                                                        value={editColabFrames}
+                                                        onChange={(e) => setEditColabFrames(e.target.value)}
+                                                        className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                                    >
+                                                        {COLAB_FRAME_PRESETS.map((f) => (
+                                                            <option key={f.id} value={f.id}>
+                                                                {f.label}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label
+                                                        htmlFor={`cv-steps-${p.id}`}
+                                                        className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                    >
+                                                        Inference steps
+                                                    </label>
+                                                    <input
+                                                        id={`cv-steps-${p.id}`}
+                                                        type="number"
+                                                        min={5}
+                                                        max={60}
+                                                        value={editColabSteps}
+                                                        onChange={(e) => setEditColabSteps(e.target.value)}
+                                                        className="w-full rounded-lg border border-line-strong px-2.5 py-1.5 font-mono text-[12px]"
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label
+                                                        htmlFor={`cv-fps-${p.id}`}
+                                                        className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                    >
+                                                        Clip FPS
+                                                    </label>
+                                                    <input
+                                                        id={`cv-fps-${p.id}`}
+                                                        type="number"
+                                                        min={4}
+                                                        max={30}
+                                                        value={editColabFps}
+                                                        onChange={(e) => setEditColabFps(e.target.value)}
+                                                        className="w-full rounded-lg border border-line-strong px-2.5 py-1.5 font-mono text-[12px]"
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="grid gap-3 sm:grid-cols-2">
+                                                <div>
+                                                    <label
+                                                        htmlFor={`cv-loop-${p.id}`}
+                                                        className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                    >
+                                                        Scene duration fill mode
+                                                    </label>
+                                                    <select
+                                                        id={`cv-loop-${p.id}`}
+                                                        value={editColabLoop}
+                                                        onChange={(e) => setEditColabLoop(e.target.value)}
+                                                        className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                                    >
+                                                        {COLAB_LOOP_MODES.map((m) => (
+                                                            <option key={m.id} value={m.id}>
+                                                                {m.label}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label
+                                                        htmlFor={`cv-secret-${p.id}`}
+                                                        className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                                    >
+                                                        Bearer token (leave blank to keep)
+                                                    </label>
+                                                    <input
+                                                        id={`cv-secret-${p.id}`}
+                                                        type="password"
+                                                        value={editSecret}
+                                                        onChange={(e) => setEditSecret(e.target.value)}
+                                                        placeholder="Optional API_KEY"
+                                                        className="w-full rounded-lg border border-line-strong px-2.5 py-1.5 font-mono text-[12px]"
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void copyColabServerCell()}
+                                                    className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line bg-surface-subtle px-2.5 py-1 text-[11px] font-semibold text-ink-secondary hover:border-forest hover:text-forest"
+                                                >
+                                                    {copiedColabCell ? (
+                                                        <>
+                                                            <Check className="size-3.5 text-forest" />
+                                                            Colab cell copied
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <Copy className="size-3.5" />
+                                                            Copy Colab server cell
+                                                        </>
+                                                    )}
+                                                </button>
+                                                <div className="flex items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditingId(null)}
+                                                        className="min-h-9 rounded-lg border border-line px-3 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-surface-subtle"
+                                                    >
+                                                        Cancel
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={savingEdit}
+                                                        onClick={() => savePluginEdit(p)}
+                                                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-forest px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-forest-dark disabled:opacity-50"
+                                                    >
+                                                        {savingEdit && <Loader2 className="size-3.5 animate-spin" />}
+                                                        {savingEdit ? 'Saving…' : 'Save Colab settings'}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )}
 
                                     {canEdit && editingId === p.id && p.driver === 'elevenlabs' && (
                                         <div className="mt-3 space-y-3 border-t border-line pt-3">
@@ -682,6 +1149,19 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                         onChange={(e) => {
                                             const drv = e.target.value as PluginDriver;
                                             form.setData('driver', drv);
+                                            if (drv === 'colab_video') {
+                                                form.setData((prev) => ({
+                                                    ...prev,
+                                                    driver: 'colab_video',
+                                                    category: 'video_renderer',
+                                                    slug: prev.slug || 'colab-video-server',
+                                                    name: prev.name || 'Google Colab GPU Video Server',
+                                                    endpoint_url:
+                                                        prev.endpoint_url && !prev.endpoint_url.includes('elevenlabs')
+                                                            ? prev.endpoint_url
+                                                            : '',
+                                                }));
+                                            }
                                             if (drv === 'elevenlabs') {
                                                 form.setData((prev) => ({
                                                     ...prev,
@@ -696,6 +1176,7 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                         className="w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-[12px]"
                                     >
                                         <option value="http_webhook">Custom Webhook</option>
+                                        <option value="colab_video">Colab GPU Video Server</option>
                                         <option value="elevenlabs">ElevenLabs Voice</option>
                                         <option value="hyperframes_brag">HyperFrames Studio</option>
                                         <option value="yt_dlp">YouTube Transcripts</option>
@@ -722,7 +1203,11 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     required
                                     value={form.data.endpoint_url}
                                     onChange={(e) => form.setData('endpoint_url', e.target.value)}
-                                    placeholder="http://localhost:9200"
+                                    placeholder={
+                                        form.data.driver === 'colab_video'
+                                            ? 'https://xxxx.trycloudflare.com'
+                                            : 'http://localhost:9200'
+                                    }
                                     className="w-full rounded-lg border border-line-strong px-3 py-2 font-mono text-[12px]"
                                 />
                                 {form.errors.endpoint_url && (
@@ -760,6 +1245,171 @@ export default function PluginsIndex({ plugins, catalog, executions, deliveries 
                                     </p>
                                 )}
                             </div>
+
+                            {form.data.driver === 'colab_video' && (
+                                <div className="space-y-3 rounded-xl border border-line bg-surface-subtle p-3">
+                                    <div className="grid gap-2.5 sm:grid-cols-2">
+                                        <div>
+                                            <label
+                                                htmlFor="pl-cv-model"
+                                                className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                            >
+                                                Model label
+                                            </label>
+                                            <input
+                                                id="pl-cv-model"
+                                                value={form.data.config.model_name || 'HunyuanVideo'}
+                                                onChange={(e) =>
+                                                    form.setData('config', {
+                                                        ...form.data.config,
+                                                        model_name: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[12px]"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label
+                                                htmlFor="pl-cv-res"
+                                                className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                            >
+                                                Resolution
+                                            </label>
+                                            <select
+                                                id="pl-cv-res"
+                                                value={`${form.data.config.width || '720'}x${form.data.config.height || '480'}`}
+                                                onChange={(e) => {
+                                                    const [w, h] = e.target.value.split('x');
+                                                    form.setData('config', {
+                                                        ...form.data.config,
+                                                        width: w || '720',
+                                                        height: h || '480',
+                                                    });
+                                                }}
+                                                className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 text-[12px]"
+                                            >
+                                                {COLAB_RESOLUTION_PRESETS.map((r) => (
+                                                    <option key={r.id} value={r.id}>
+                                                        {r.label}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div className="grid gap-2.5 sm:grid-cols-3">
+                                        <div>
+                                            <label
+                                                htmlFor="pl-cv-frames"
+                                                className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                            >
+                                                Frames (4n+1)
+                                            </label>
+                                            <select
+                                                id="pl-cv-frames"
+                                                value={form.data.config.num_frames || '25'}
+                                                onChange={(e) =>
+                                                    form.setData('config', {
+                                                        ...form.data.config,
+                                                        num_frames: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full rounded-lg border border-line-strong bg-surface px-2 py-1.5 text-[12px]"
+                                            >
+                                                {COLAB_FRAME_PRESETS.map((f) => (
+                                                    <option key={f.id} value={f.id}>
+                                                        {f.label}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label
+                                                htmlFor="pl-cv-steps"
+                                                className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                            >
+                                                Steps
+                                            </label>
+                                            <input
+                                                id="pl-cv-steps"
+                                                type="number"
+                                                min={5}
+                                                max={60}
+                                                value={form.data.config.num_inference_steps || '20'}
+                                                onChange={(e) =>
+                                                    form.setData('config', {
+                                                        ...form.data.config,
+                                                        num_inference_steps: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-1.5 font-mono text-[12px]"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label
+                                                htmlFor="pl-cv-loop"
+                                                className="mb-1 block text-[11px] font-semibold text-ink-secondary"
+                                            >
+                                                Fill mode
+                                            </label>
+                                            <select
+                                                id="pl-cv-loop"
+                                                value={form.data.config.loop_mode || 'pingpong'}
+                                                onChange={(e) =>
+                                                    form.setData('config', {
+                                                        ...form.data.config,
+                                                        loop_mode: e.target.value,
+                                                    })
+                                                }
+                                                className="w-full rounded-lg border border-line-strong bg-surface px-2 py-1.5 text-[12px]"
+                                            >
+                                                {COLAB_LOOP_MODES.map((m) => (
+                                                    <option key={m.id} value={m.id}>
+                                                        {m.label}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                                            <span className="text-[11px] font-semibold text-ink-secondary">
+                                                Colab GPU Server cell (HunyuanVideo from Google Drive)
+                                            </span>
+                                            <div className="flex items-center gap-2">
+                                                <a
+                                                    href="https://colab.research.google.com/"
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-forest hover:text-forest-dark"
+                                                >
+                                                    Open Colab
+                                                    <ExternalLink className="size-3" />
+                                                </a>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void copyColabServerCell()}
+                                                    className="inline-flex items-center gap-1 rounded-md border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-semibold text-ink-secondary hover:border-forest hover:text-forest"
+                                                >
+                                                    {copiedColabCell ? (
+                                                        <>
+                                                            <Check className="size-3 text-forest" />
+                                                            Copied
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <Copy className="size-3" />
+                                                            Copy cell
+                                                        </>
+                                                    )}
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <pre className="max-h-36 overflow-auto rounded-lg border border-line bg-surface px-2.5 py-2 font-mono text-[10.5px] leading-relaxed text-ink-secondary">
+                                            <code>{COLAB_VIDEO_SERVER_CELL}</code>
+                                        </pre>
+                                    </div>
+                                </div>
+                            )}
 
                             {form.data.driver === 'elevenlabs' && (
                                 <div className="grid gap-3 sm:grid-cols-2">

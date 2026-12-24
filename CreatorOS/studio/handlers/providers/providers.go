@@ -102,6 +102,29 @@ func (f *DiscoverModelsInput) Rules() validation.Rules {
 	)
 }
 
+type TestDraftProviderInput struct {
+	Provider   models.ProviderKind `json:"provider"`
+	ModelName  string              `json:"model_name"`
+	BaseURL    string              `json:"base_url"`
+	APIKey     string              `json:"api_key"`
+	ProviderID *string             `json:"provider_id"`
+}
+
+func (f *TestDraftProviderInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Provider, rule.Required, rule.In(
+			models.ProviderOpenAI,
+			models.ProviderGemini,
+			models.ProviderAnthropic,
+			models.ProviderOllama,
+			models.ProviderOpenAICompatible,
+		)),
+		rule.Field(&f.ModelName, rule.Required, rule.Min(1), rule.Max(160)),
+		rule.Field(&f.BaseURL, rule.Max(500), rule.Func(validateBaseURLRule)),
+		rule.Field(&f.APIKey, rule.Max(500)),
+	)
+}
+
 func validateBaseURLRule(_ context.Context, field validation.Field) error {
 	val := strings.TrimSpace(field.String())
 	if val == "" {
@@ -194,7 +217,7 @@ func DiscoverModels(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(&web.Error{Status: http.StatusUnprocessableEntity, Message: err.Error()})
 	}
-	if baseURL == "" {
+	if baseURL == "" && form.Provider != models.ProviderOpenAICompatible {
 		baseURL = meta.DefaultBaseURL
 	}
 
@@ -290,6 +313,79 @@ func Test(r *web.Request) *web.Response {
 		ModelName:   row.ModelName,
 		BaseURL:     row.BaseURL,
 		APIKey:      apiKey,
+	})
+	if err != nil {
+		return web.Fail(&web.Error{Status: http.StatusBadGateway, Message: err.Error()})
+	}
+	return web.JSON(map[string]any{"result": result})
+}
+
+func TestDraft(r *web.Request) *web.Response {
+	if err := auth.Authorize(r, models.RequireEditor()); err != nil {
+		return web.Fail(err)
+	}
+	form, err := r.Validate[TestDraftProviderInput]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	meta := models.ProviderCatalog[form.Provider]
+	rawKey := strings.TrimSpace(form.APIKey)
+	baseURL, err := ssrf.ValidateProviderBaseURL(form.BaseURL)
+	if err != nil {
+		return web.Fail(&web.Error{Status: http.StatusUnprocessableEntity, Message: err.Error()})
+	}
+	if baseURL == "" && form.Provider != models.ProviderOpenAICompatible {
+		baseURL = meta.DefaultBaseURL
+	}
+
+	user := models.CurrentUser(r)
+	if form.ProviderID != nil && strings.TrimSpace(*form.ProviderID) != "" && (rawKey == "" || strings.TrimSpace(form.BaseURL) == "") {
+		pid, parseErr := uuid.Parse(strings.TrimSpace(*form.ProviderID))
+		if parseErr != nil {
+			return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "AI provider configuration not found"})
+		}
+		row, findErr := model.Query[models.AIProviderConfig]().
+			WhereEq("id", pid).
+			WhereEq("tenant_id", user.TenantID).
+			First(r)
+		if findErr != nil {
+			if db.IsNotFound(findErr) {
+				return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "AI provider configuration not found"})
+			}
+			return web.Fail(findErr)
+		}
+		if rawKey == "" && row.EncryptedAPIKey != "" {
+			rawKey, _ = crypt.DecryptString(r, row.EncryptedAPIKey)
+		}
+		if strings.TrimSpace(form.BaseURL) == "" {
+			if row.BaseURL != "" {
+				baseURL = row.BaseURL
+			} else if form.Provider != models.ProviderOpenAICompatible {
+				baseURL = meta.DefaultBaseURL
+			}
+		}
+	}
+
+	if meta.RequiresAPIKey && rawKey == "" {
+		return web.Fail(&web.Error{
+			Status:  http.StatusUnprocessableEntity,
+			Message: "Enter your " + meta.Label + " API key first to test the connection",
+		})
+	}
+	if form.Provider == models.ProviderOpenAICompatible && baseURL == "" {
+		return web.Fail(&web.Error{
+			Status:  http.StatusUnprocessableEntity,
+			Message: "Enter a Base URL first to test the connection",
+		})
+	}
+
+	result, err := ai.TestConnection(r, ai.ResolvedProvider{
+		Provider:    form.Provider,
+		DisplayName: meta.Label,
+		ModelName:   strings.TrimSpace(form.ModelName),
+		BaseURL:     baseURL,
+		APIKey:      rawKey,
 	})
 	if err != nil {
 		return web.Fail(&web.Error{Status: http.StatusBadGateway, Message: err.Error()})
@@ -480,7 +576,7 @@ func createProvider(r *web.Request) (models.PublicAIProvider, error) {
 	if err != nil {
 		return models.PublicAIProvider{}, &web.Error{Status: http.StatusUnprocessableEntity, Message: err.Error()}
 	}
-	if baseURL == "" {
+	if baseURL == "" && form.Provider != models.ProviderOpenAICompatible {
 		baseURL = meta.DefaultBaseURL
 	}
 	if form.Provider == models.ProviderOpenAICompatible && baseURL == "" {

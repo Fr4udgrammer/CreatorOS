@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"uuid"
@@ -15,6 +17,7 @@ import (
 	"app/ai"
 	"app/models"
 	"app/plugins"
+	"app/services"
 	"app/support/audit"
 	"app/support/webhooks"
 )
@@ -112,9 +115,10 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 		if pCtx.Err() != nil {
 			return
 		}
+		hb := date.Now(pCtx).UTC().Format(time.RFC3339)
 		_, _ = db.Exec(pCtx,
-			`UPDATE jobs SET payload = jsonb_set(COALESCE(payload, '{}'::jsonb), '{_progress}', to_jsonb(CAST(? AS text)), true) WHERE id = ? AND tenant_id = ?`,
-			msg, job.ID, job.TenantID,
+			`UPDATE jobs SET payload = jsonb_set(jsonb_set(COALESCE(payload, '{}'::jsonb), '{_progress}', to_jsonb(CAST(? AS text)), true), '{_heartbeat_at}', to_jsonb(CAST(? AS text)), true) WHERE id = ? AND tenant_id = ?`,
+			msg, hb, job.ID, job.TenantID,
 		)
 	}
 
@@ -131,6 +135,88 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 	}
 
 	shotPlan := project.ShotPlan.V
+	isColabVideo := plugin.Driver == models.DriverColabVideo
+
+	if isColabVideo && len(shotPlan) > 0 {
+		svc := services.From(ctx)
+		renderRoot := "/data/renders"
+		if svc != nil && strings.TrimSpace(svc.Settings.RenderArtifactsDir) != "" {
+			renderRoot = svc.Settings.RenderArtifactsDir
+		}
+		colabCfg := plugins.NormalizeColabVideoConfig(plugin.Config.V)
+		clipW, clipH := plugins.ResolveColabDimensions(colabCfg, format)
+		tenantSafe := sanitizePathSegment(channel.TenantID.String())
+		forceRegen := regenerateVisuals && job.Attempts <= 1
+
+		for i := range shotPlan {
+			sceneNum := i + 1
+			relClip := filepath.ToSlash(filepath.Join(tenantSafe, project.ID.String(), "colab_clips", fmt.Sprintf("scene_%d.mp4", sceneNum)))
+			absClip := filepath.Join(renderRoot, filepath.FromSlash(relClip))
+
+			if !forceRegen && strings.TrimSpace(shotPlan[i].VisualClipPath) != "" && shotPlan[i].VisualClipFormat == format {
+				existingAbs := filepath.Join(renderRoot, filepath.FromSlash(strings.TrimPrefix(shotPlan[i].VisualClipPath, "/")))
+				if info, statErr := os.Stat(existingAbs); statErr == nil && info.Size() >= 1024 {
+					continue
+				}
+			}
+
+			prompt := plugins.BuildColabScenePrompt(topic.Title, tone, shotPlan[i])
+			setJobProgress(ctx, fmt.Sprintf("Colab GPU (%s): Scene %d/%d — submitting…", colabCfg.ModelName, sceneNum, len(shotPlan)))
+			seed := 42 + i
+			clipRes, clipErr := plugins.GenerateColabVideoClip(
+				ctx,
+				plugin,
+				plugins.ColabClipRequest{
+					Prompt:            prompt,
+					Width:             clipW,
+					Height:            clipH,
+					NumFrames:         colabCfg.NumFrames,
+					FPS:               colabCfg.FPS,
+					NumInferenceSteps: colabCfg.NumInferenceSteps,
+					GuidanceScale:     colabCfg.GuidanceScale,
+					Seed:              &seed,
+				},
+				absClip,
+				func(step, totalSteps int, status string) {
+					if status == "queued" {
+						setJobProgress(ctx, fmt.Sprintf("Colab GPU (%s): Scene %d/%d — queued on GPU…", colabCfg.ModelName, sceneNum, len(shotPlan)))
+						return
+					}
+					pct := 0
+					if totalSteps > 0 {
+						pct = min(100, (step*100)/totalSteps)
+					}
+					setJobProgress(ctx, fmt.Sprintf("Colab GPU (%s): Scene %d/%d — step %d/%d (%d%%)", colabCfg.ModelName, sceneNum, len(shotPlan), step, totalSteps, pct))
+				},
+			)
+			if clipErr != nil {
+				restoreProjectStatus()
+				if ctx.Err() != nil {
+					return &ai.CancelledError{Message: "Colab clip generation cancelled"}
+				}
+				return &ai.TransientError{Message: fmt.Sprintf("Colab GPU failed on Scene %d/%d: %v", sceneNum, len(shotPlan), clipErr)}
+			}
+
+			modelUsed := clipRes.Model
+			if modelUsed == "" {
+				modelUsed = colabCfg.ModelName
+			}
+			shotPlan[i].VisualClipPath = relClip
+			shotPlan[i].VisualClipPrompt = prompt
+			shotPlan[i].VisualClipModel = modelUsed
+			shotPlan[i].VisualClipFormat = format
+			shotPlan[i].VisualClipUpdatedAt = date.Now(ctx).UTC().Format(time.RFC3339)
+
+			_, _ = model.Query[models.VideoProject]().
+				WhereEq("id", project.ID).
+				WhereEq("tenant_id", job.TenantID).
+				Update(ctx, db.Values{
+					"shot_plan":  db.NewJSON(shotPlan),
+					"updated_at": date.Now(ctx),
+				})
+		}
+	}
+
 	var reqAIProviderID *uuid.UUID
 	if rawAIID, _ := payload["provider_config_id"].(string); strings.TrimSpace(rawAIID) != "" {
 		if parsed, pErr := uuid.Parse(strings.TrimSpace(rawAIID)); pErr == nil {
@@ -144,31 +230,33 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 		useEnvFallback bool
 		hasAICandidate bool
 	)
-	if _, fromPlan := ai.ProviderCandidateForAttempt(job); fromPlan {
-		candCfgID = job.ProviderConfigID
-		candModelName = ai.SelectedModelName(job)
-		useEnvFallback = ai.UsesEnvironmentFallback(job)
-		hasAICandidate = candCfgID != nil || useEnvFallback || candModelName != ""
-	} else {
-		aiPlan, aiPlanErr := ai.SelectProviderPlan(ctx, job.TenantID, reqAIProviderID, false)
-		if aiPlanErr != nil && regenerateVisuals {
-			restoreProjectStatus()
-			return &ai.PermanentError{Message: fmt.Sprintf("No active AI provider configured to generate scene visuals: %v", aiPlanErr)}
-		}
-		if aiPlanErr == nil && aiPlan != nil && len(aiPlan.Candidates) > 0 {
-			cand := aiPlan.Candidates[0]
-			if cand.ConfigID != "" {
-				if parsed, pErr := uuid.Parse(cand.ConfigID); pErr == nil {
-					candCfgID = &parsed
-				}
+	if !isColabVideo {
+		if _, fromPlan := ai.ProviderCandidateForAttempt(job); fromPlan {
+			candCfgID = job.ProviderConfigID
+			candModelName = ai.SelectedModelName(job)
+			useEnvFallback = ai.UsesEnvironmentFallback(job)
+			hasAICandidate = candCfgID != nil || useEnvFallback || candModelName != ""
+		} else {
+			aiPlan, aiPlanErr := ai.SelectProviderPlan(ctx, job.TenantID, reqAIProviderID, false)
+			if aiPlanErr != nil && regenerateVisuals {
+				restoreProjectStatus()
+				return &ai.PermanentError{Message: fmt.Sprintf("No active AI provider configured to generate scene visuals: %v", aiPlanErr)}
 			}
-			candModelName = cand.ModelName
-			useEnvFallback = cand.EnvironmentFallback
-			hasAICandidate = true
+			if aiPlanErr == nil && aiPlan != nil && len(aiPlan.Candidates) > 0 {
+				cand := aiPlan.Candidates[0]
+				if cand.ConfigID != "" {
+					if parsed, pErr := uuid.Parse(cand.ConfigID); pErr == nil {
+						candCfgID = &parsed
+					}
+				}
+				candModelName = cand.ModelName
+				useEnvFallback = cand.EnvironmentFallback
+				hasAICandidate = true
+			}
 		}
 	}
 
-	if hasAICandidate && len(shotPlan) > 0 {
+	if !isColabVideo && hasAICandidate && len(shotPlan) > 0 {
 		// Avoid re-regenerating completed scenes when a job retries after partial progress was checkpointed.
 		forceRegen := regenerateVisuals && job.Attempts <= 1
 		visRes, visErr := ai.GenerateSceneVisuals(ctx, ai.SceneVisualRequest{
@@ -281,13 +369,36 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 		}
 	}
 
+	execPlugin := plugin
+	execHook := "video_renderer.render"
+	if isColabVideo {
+		colabCfg := plugins.NormalizeColabVideoConfig(plugin.Config.V)
+		renderInput["colab_video"] = map[string]any{
+			"model_name": colabCfg.ModelName,
+			"loop_mode":  colabCfg.LoopMode,
+			"fps":        colabCfg.FPS,
+		}
+		mediaRunnerURL := "http://media-runner:9100"
+		if svc := services.From(ctx); svc != nil && strings.TrimSpace(svc.Settings.MediaRunnerURL) != "" {
+			mediaRunnerURL = strings.TrimRight(svc.Settings.MediaRunnerURL, "/")
+		}
+		execPlugin = plugin
+		execPlugin.Driver = models.DriverFFmpeg
+		execPlugin.EndpointURL = mediaRunnerURL + "/plugins/colab-video"
+		execPlugin.EncryptedSecret = ""
+		execHook = "video_renderer.colab_compose"
+		setJobProgress(ctx, "Compositing Colab AI clips with voiceover & captions…")
+	} else {
+		setJobProgress(ctx, fmt.Sprintf("Rendering video via %s…", plugin.Slug))
+	}
+
 	res, err := plugins.Execute(ctx, plugins.ExecuteRequest{
 		TenantID:  job.TenantID,
-		Plugin:    plugin,
+		Plugin:    execPlugin,
 		JobID:     &job.ID,
 		ProjectID: &project.ID,
 		TopicID:   &topic.ID,
-		Hook:      "video_renderer.render",
+		Hook:      execHook,
 		Summary:   fmt.Sprintf("Render %s (%s, %s)", script.Title, format, tone),
 		Timeout:   10 * time.Minute,
 		Input:     renderInput,
@@ -349,6 +460,178 @@ func executePluginRender(ctx context.Context, job models.CreatorJob) error {
 			"plugin":      plugin.Slug,
 			"format":      format,
 			"tone":        tone,
+		}, nil
+	})
+}
+
+func sanitizePathSegment(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "default"
+	}
+	return b.String()
+}
+
+func executeColabSceneClip(ctx context.Context, job models.CreatorJob) error {
+	payload := job.Payload.V
+	projectIDStr, _ := payload["project_id"].(string)
+	projectID, err := uuid.Parse(projectIDStr)
+	if err != nil {
+		return &ai.PermanentError{Message: "Invalid project_id in colab_scene_clip payload"}
+	}
+	sceneNum := 0
+	switch v := payload["scene_number"].(type) {
+	case float64:
+		sceneNum = int(v)
+	case int:
+		sceneNum = v
+	}
+	if sceneNum < 1 {
+		return &ai.PermanentError{Message: "Invalid scene_number in colab_scene_clip payload"}
+	}
+
+	project, err := model.Query[models.VideoProject]().
+		WhereEq("id", projectID).
+		WhereEq("tenant_id", job.TenantID).
+		First(ctx)
+	if err != nil {
+		return &ai.PermanentError{Message: "Video project not found"}
+	}
+	if sceneNum > len(project.ShotPlan.V) {
+		return &ai.PermanentError{Message: "Scene number out of bounds"}
+	}
+	topic, err := model.Query[models.Topic]().
+		WhereEq("id", project.TopicID).
+		WhereEq("tenant_id", job.TenantID).
+		First(ctx)
+	if err != nil {
+		return &ai.PermanentError{Message: "Topic not found"}
+	}
+	channel, err := model.Query[models.Channel]().
+		WhereEq("id", topic.ChannelID).
+		WhereEq("tenant_id", job.TenantID).
+		First(ctx)
+	if err != nil {
+		return &ai.PermanentError{Message: "Channel not found"}
+	}
+
+	var reqPluginID *uuid.UUID
+	if rawPID, _ := payload["plugin_id"].(string); strings.TrimSpace(rawPID) != "" {
+		if parsed, pErr := uuid.Parse(rawPID); pErr == nil {
+			reqPluginID = &parsed
+		}
+	}
+	plugin, err := plugins.ResolveForCategory(ctx, job.TenantID, reqPluginID, models.PluginCategoryVideoRenderer, models.DriverColabVideo)
+	if err != nil || plugin.Driver != models.DriverColabVideo {
+		return &ai.PermanentError{Message: "No enabled Google Colab GPU Video Server plugin available"}
+	}
+
+	format, _ := payload["format"].(string)
+	if format == "" {
+		format = "landscape"
+	}
+	tone, _ := payload["tone"].(string)
+	if tone == "" {
+		tone = "cinematic"
+	}
+	customPrompt, _ := payload["prompt"].(string)
+
+	setJobProgress := func(pCtx context.Context, msg string) {
+		if pCtx.Err() != nil {
+			return
+		}
+		hb := date.Now(pCtx).UTC().Format(time.RFC3339)
+		_, _ = db.Exec(pCtx,
+			`UPDATE jobs SET payload = jsonb_set(jsonb_set(COALESCE(payload, '{}'::jsonb), '{_progress}', to_jsonb(CAST(? AS text)), true), '{_heartbeat_at}', to_jsonb(CAST(? AS text)), true) WHERE id = ? AND tenant_id = ?`,
+			msg, hb, job.ID, job.TenantID,
+		)
+	}
+
+	svc := services.From(ctx)
+	renderRoot := "/data/renders"
+	if svc != nil && strings.TrimSpace(svc.Settings.RenderArtifactsDir) != "" {
+		renderRoot = svc.Settings.RenderArtifactsDir
+	}
+	shotPlan := project.ShotPlan.V
+	idx := sceneNum - 1
+	colabCfg := plugins.NormalizeColabVideoConfig(plugin.Config.V)
+	clipW, clipH := plugins.ResolveColabDimensions(colabCfg, format)
+
+	prompt := strings.TrimSpace(customPrompt)
+	if prompt == "" {
+		prompt = plugins.BuildColabScenePrompt(topic.Title, tone, shotPlan[idx])
+	}
+
+	tenantSafe := sanitizePathSegment(channel.TenantID.String())
+	relClip := filepath.ToSlash(filepath.Join(tenantSafe, project.ID.String(), "colab_clips", fmt.Sprintf("scene_%d.mp4", sceneNum)))
+	absClip := filepath.Join(renderRoot, filepath.FromSlash(relClip))
+
+	setJobProgress(ctx, fmt.Sprintf("Colab GPU (%s): Scene %d — submitting…", colabCfg.ModelName, sceneNum))
+	seed := int(time.Now().Unix() % 100000)
+	clipRes, clipErr := plugins.GenerateColabVideoClip(
+		ctx,
+		plugin,
+		plugins.ColabClipRequest{
+			Prompt:            prompt,
+			Width:             clipW,
+			Height:            clipH,
+			NumFrames:         colabCfg.NumFrames,
+			FPS:               colabCfg.FPS,
+			NumInferenceSteps: colabCfg.NumInferenceSteps,
+			GuidanceScale:     colabCfg.GuidanceScale,
+			Seed:              &seed,
+		},
+		absClip,
+		func(step, totalSteps int, status string) {
+			if status == "queued" {
+				setJobProgress(ctx, fmt.Sprintf("Colab GPU (%s): Scene %d — queued on GPU…", colabCfg.ModelName, sceneNum))
+				return
+			}
+			pct := 0
+			if totalSteps > 0 {
+				pct = min(100, (step*100)/totalSteps)
+			}
+			setJobProgress(ctx, fmt.Sprintf("Colab GPU (%s): Scene %d — step %d/%d (%d%%)", colabCfg.ModelName, sceneNum, step, totalSteps, pct))
+		},
+	)
+	if clipErr != nil {
+		if ctx.Err() != nil {
+			return &ai.CancelledError{Message: "Colab scene clip cancelled"}
+		}
+		return &ai.TransientError{Message: fmt.Sprintf("Colab GPU failed on Scene %d: %v", sceneNum, clipErr)}
+	}
+
+	modelUsed := clipRes.Model
+	if modelUsed == "" {
+		modelUsed = colabCfg.ModelName
+	}
+	shotPlan[idx].VisualClipPath = relClip
+	shotPlan[idx].VisualClipPrompt = prompt
+	shotPlan[idx].VisualClipModel = modelUsed
+	shotPlan[idx].VisualClipFormat = format
+	shotPlan[idx].VisualClipUpdatedAt = date.Now(ctx).UTC().Format(time.RFC3339)
+
+	return commitUnlessCancelled(ctx, job, func(txCtx context.Context) (map[string]any, error) {
+		_, err := model.Query[models.VideoProject]().
+			WhereEq("id", project.ID).
+			WhereEq("tenant_id", job.TenantID).
+			Update(txCtx, db.Values{
+				"shot_plan":  db.NewJSON(shotPlan),
+				"updated_at": date.Now(txCtx),
+			})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"project_id":   project.ID.String(),
+			"scene_number": sceneNum,
+			"clip_path":    relClip,
+			"model":        modelUsed,
 		}, nil
 	})
 }

@@ -56,7 +56,7 @@ var ProviderCatalog = map[ProviderKind]ProviderCatalogMeta{
 		SupportsWebSearch: false,
 	},
 	ProviderOpenAICompatible: {
-		Label:             "OpenAI-Compatible (OpenRouter / Groq / LM Studio)",
+		Label:             "OpenAI-Compatible (OpenRouter / Groq / LM Studio / Colab)",
 		RequiresAPIKey:    false,
 		DefaultBaseURL:    "https://openrouter.ai/api/v1",
 		SuggestedModels:   []string{"openai/gpt-4.1-mini", "anthropic/claude-sonnet-4", "llama-3.3-70b-versatile"},

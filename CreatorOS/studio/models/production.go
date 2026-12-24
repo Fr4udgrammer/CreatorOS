@@ -40,6 +40,11 @@ type ProductionShot struct {
 	VisualTone          string   `json:"visual_tone,omitempty"`
 	VisualModel         string   `json:"visual_model,omitempty"`
 	VisualArtDirection  string   `json:"visual_art_direction,omitempty"`
+	VisualClipPath      string   `json:"visual_clip_path,omitempty"`
+	VisualClipPrompt    string   `json:"visual_clip_prompt,omitempty"`
+	VisualClipModel     string   `json:"visual_clip_model,omitempty"`
+	VisualClipFormat    string   `json:"visual_clip_format,omitempty"`
+	VisualClipUpdatedAt string   `json:"visual_clip_updated_at,omitempty"`
 }
 
 type QCReport struct {

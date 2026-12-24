@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -580,13 +581,19 @@ func DiscoverModels(ctx context.Context, provider models.ProviderKind, baseURL, 
 		if effectiveBase == "" {
 			effectiveBase = "https://api.openai.com/v1"
 		}
-		req := client
+		req := applyTunnelHeaders(client, effectiveBase)
 		if cleanKey != "" {
 			req = req.Token(cleanKey)
 		}
 		res, err := req.Get(ctx, effectiveBase+"/models")
 		if err != nil {
 			return nil, &TransientError{Message: fmt.Sprintf("Could not reach provider to list models: %v", err)}
+		}
+		if provider == models.ProviderOpenAICompatible && res.Status == http.StatusNotFound && !strings.HasSuffix(effectiveBase, "/v1") {
+			res, err = req.Get(ctx, effectiveBase+"/v1/models")
+			if err != nil {
+				return nil, &TransientError{Message: fmt.Sprintf("Could not reach provider to list models: %v", err)}
+			}
 		}
 		if err := checkHTTPStatus(res, "Provider"); err != nil {
 			return nil, err
@@ -606,11 +613,11 @@ func DiscoverModels(ctx context.Context, provider models.ProviderKind, baseURL, 
 		return dedupeStrings(names), nil
 
 	case models.ProviderOllama:
-		effectiveBase := cleanBase
+		effectiveBase := strings.TrimSuffix(cleanBase, "/v1")
 		if effectiveBase == "" {
 			effectiveBase = "http://host.docker.internal:11434"
 		}
-		req := client
+		req := applyTunnelHeaders(client, effectiveBase)
 		if cleanKey != "" {
 			req = req.Token(cleanKey)
 		}
@@ -1291,7 +1298,7 @@ func callOllama(
 	timeout time.Duration,
 	target any,
 ) ([]models.Citation, TokenUsage, error) {
-	base := strings.TrimRight(resolved.BaseURL, "/")
+	base := strings.TrimSuffix(strings.TrimRight(resolved.BaseURL, "/"), "/v1")
 	if base == "" {
 		base = "http://host.docker.internal:11434"
 	}
@@ -1310,7 +1317,7 @@ func callOllama(
 		}
 	}
 
-	client := httpclient.Timeout(timeout).AcceptJSON()
+	client := applyTunnelHeaders(httpclient.Timeout(timeout).AcceptJSON(), base)
 	if resolved.APIKey != "" {
 		client = client.Token(resolved.APIKey)
 	}
@@ -1390,10 +1397,17 @@ func callOpenAICompatible(
 		return body
 	}
 
-	client := httpclient.Timeout(timeout).Token(apiKey).AcceptJSON()
+	client := applyTunnelHeaders(httpclient.Timeout(timeout).Token(apiKey).AcceptJSON(), base)
 	res, err := client.JSON(buildBody(true)).Post(ctx, endpoint)
 	if err != nil {
 		return nil, TokenUsage{}, &TransientError{Message: fmt.Sprintf("Provider network/timeout error: %v", err)}
+	}
+	if res.Status == http.StatusNotFound && !strings.HasSuffix(base, "/v1") {
+		endpoint = base + "/v1/chat/completions"
+		res, err = client.JSON(buildBody(true)).Post(ctx, endpoint)
+		if err != nil {
+			return nil, TokenUsage{}, &TransientError{Message: fmt.Sprintf("Provider network/timeout error: %v", err)}
+		}
 	}
 	if res.Status == http.StatusBadRequest {
 		res, err = client.JSON(buildBody(false)).Post(ctx, endpoint)
@@ -1436,6 +1450,26 @@ func callOpenAICompatible(
 		}
 	}
 	return nil, usage, nil
+}
+
+func isNgrokURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return strings.HasSuffix(host, ".ngrok-free.app") ||
+		strings.HasSuffix(host, ".ngrok-free.dev") ||
+		strings.HasSuffix(host, ".ngrok.io") ||
+		strings.HasSuffix(host, ".ngrok.app") ||
+		strings.Contains(host, ".ngrok.")
+}
+
+func applyTunnelHeaders(client *httpclient.Client, baseURL string) *httpclient.Client {
+	if isNgrokURL(baseURL) {
+		return client.Header("ngrok-skip-browser-warning", "true")
+	}
+	return client
 }
 
 func checkHTTPStatus(res *httpclient.Response, label string) error {

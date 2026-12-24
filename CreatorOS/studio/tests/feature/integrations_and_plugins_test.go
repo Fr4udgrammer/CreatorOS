@@ -1,6 +1,7 @@
 package feature
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"go.laravel.com/httpclienttest"
@@ -18,6 +20,7 @@ import (
 
 	"app/database/factories"
 	"app/models"
+	"app/plugins"
 	"app/support/webhooks"
 	"app/tests"
 )
@@ -334,5 +337,170 @@ func TestOpenSourcePluginsRenderYouTubeAndSignedN8NWebhooks(t *testing.T) {
 	}
 	if ytRec.PublishStatus != "uploaded" || ytRec.YouTubeVideoID != "YT_OUT_999" {
 		t.Fatalf("expected uploaded YouTubeVideo YT_OUT_999, got status=%s id=%s", ytRec.PublishStatus, ytRec.YouTubeVideoID)
+	}
+}
+
+func TestColabVideoPluginRegistrationHealthAndRender(t *testing.T) {
+	prevInterval := plugins.ColabPollInterval
+	plugins.ColabPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { plugins.ColabPollInterval = prevInterval })
+
+	renderRoot := t.TempDir()
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"RENDER_ARTIFACTS_DIR": renderRoot,
+		"MEDIA_RUNNER_URL":     "http://media-runner.local:9100",
+	}))
+	editor := client.Create(factories.User)
+
+	// Register Colab GPU Video Server plugin with Bearer secret
+	colabToken := "colab_secret_token_abc123"
+	regRes := client.ActingAs(&editor).PostJSON("/api/v1/plugins", map[string]any{
+		"slug":         "colab-video-server",
+		"name":         "Google Colab GPU Video Server",
+		"category":     "video_renderer",
+		"driver":       "colab_video",
+		"endpoint_url": "https://demo-gpu.trycloudflare.com",
+		"secret":       colabToken,
+		"config": map[string]any{
+			"model_name":          "HunyuanVideo",
+			"num_frames":          25,
+			"fps":                 8,
+			"num_inference_steps": 20,
+			"width":               720,
+			"height":              480,
+			"loop_mode":           "pingpong",
+		},
+		"is_default": true,
+	}).AssertCreated()
+	colabPluginID := regRes.JSON[struct {
+		Plugin models.PublicPlugin `json:"plugin"`
+	}]().Plugin.ID.String()
+
+	// Seed topic -> approved script -> project with 1 scene
+	topic := models.Topic{
+		ID:        uuid.NewV7(),
+		TenantID:  editor.TenantID,
+		ChannelID: factories.DefaultTenantID,
+		Title:     "Coastal Highway EV Documentary",
+		Angle:     "Cinematic sunset drive powered by Colab GPU video",
+		Status:    models.TopicStatusScripted,
+	}
+	if err := model.Create(client.Context(), &topic); err != nil {
+		t.Fatal(err)
+	}
+	script := models.Script{
+		ID:            uuid.NewV7(),
+		TenantID:      editor.TenantID,
+		TopicID:       topic.ID,
+		VersionNumber: 1,
+		Title:         topic.Title,
+		Hook:          "A red sports car speeds down the coastal highway at sunset.",
+		Narration:     "A red sports car speeds down the coastal highway at sunset.",
+		Status:        models.ScriptApproved,
+	}
+	if err := model.Create(client.Context(), &script); err != nil {
+		t.Fatal(err)
+	}
+	projRes := client.ActingAs(&editor).PostJSON("/api/v1/scripts/"+script.ID.String()+"/production-project", nil).AssertOK()
+	projectID := projRes.JSON[struct {
+		Project models.VideoProject `json:"production_project"`
+	}]().Project.ID
+
+	projModel, err := model.Find[models.VideoProject](client.Context(), projectID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := model.Update(client.Context(), &projModel, map[string]any{
+		"shot_plan": []models.ProductionShot{{
+			Section:         "Opening Hook",
+			NarrationCue:    "A red sports car speeds down the coastal highway at sunset.",
+			VisualBrief:     "Red sports car driving on a coastal road at sunset, golden hour",
+			DurationSeconds: 5,
+			OnScreenText:    []string{"Coastal Sunset"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeClipBytes := append([]byte("\x00\x00\x00\x18ftypmp42"), bytes.Repeat([]byte("V"), 2048)...)
+	relComposed := factories.DefaultTenantID.String() + "/" + projectID.String() + "/" + projectID.String() + ".mp4"
+	absComposed := filepath.Join(renderRoot, filepath.FromSlash(relComposed))
+	if err := os.MkdirAll(filepath.Dir(absComposed), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(absComposed, []byte("COMPOSED-COLAB-MP4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawAuthHeader string
+	var sawComposeClipPath string
+	httpclienttest.New(client).
+		Respond("demo-gpu.trycloudflare.com/health", httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
+			sawAuthHeader = req.Header.Get("Authorization")
+			return httpclienttest.JSON(map[string]any{
+				"ok":      true,
+				"status":  "ready",
+				"model":   "HunyuanVideo",
+				"gpu":     "NVIDIA L4",
+				"vram_gb": 22.5,
+			})
+		})).
+		Respond("demo-gpu.trycloudflare.com/v1/videos/generations", httpclienttest.JSON(map[string]any{
+			"job_id": "hv-job-99",
+			"status": "queued",
+			"model":  "HunyuanVideo",
+		})).
+		Respond("demo-gpu.trycloudflare.com/v1/videos/generations/hv-job-99", httpclienttest.JSON(map[string]any{
+			"job_id":      "hv-job-99",
+			"status":      "succeeded",
+			"step":        20,
+			"total_steps": 20,
+			"progress":    1.0,
+			"model":       "HunyuanVideo",
+		})).
+		Respond("demo-gpu.trycloudflare.com/v1/videos/generations/hv-job-99/download", httpclienttest.Text(string(fakeClipBytes))).
+		Respond("media-runner.local:9100/plugins/colab-video/execute", httpclienttest.AnswerFunc(func(req *httpclienttest.Request) httpclienttest.Answer {
+			var body struct {
+				Input struct {
+					ShotPlan []struct {
+						VisualClipPath string `json:"visual_clip_path"`
+					} `json:"shot_plan"`
+				} `json:"input"`
+			}
+			_ = json.Unmarshal(req.Body, &body)
+			if len(body.Input.ShotPlan) > 0 {
+				sawComposeClipPath = body.Input.ShotPlan[0].VisualClipPath
+			}
+			return httpclienttest.JSON(map[string]any{
+				"ok":          true,
+				"output_path": relComposed,
+			})
+		}))
+
+	// 1. Health check reports GPU + model
+	client.ActingAs(&editor).PostJSON("/api/v1/plugins/"+colabPluginID+"/test", nil).
+		AssertOK().
+		AssertJSONPath("ok", true).
+		AssertJSONPath("details.gpu", "NVIDIA L4").
+		AssertJSONPath("details.model", "HunyuanVideo")
+	if sawAuthHeader != "Bearer "+colabToken {
+		t.Fatalf("expected Bearer token header, got %q", sawAuthHeader)
+	}
+
+	// 2. Render generates Colab scene clip, checkpoints it, and hands off to media-runner
+	client.ActingAs(&editor).PostJSON("/api/v1/video-projects/"+projectID.String()+"/render", map[string]any{
+		"plugin_id": colabPluginID,
+		"format":    "landscape",
+		"tone":      "cinematic",
+	}).AssertStatus(http.StatusAccepted)
+
+	if !strings.HasSuffix(sawComposeClipPath, "/colab_clips/scene_1.mp4") {
+		t.Fatalf("expected checkpointed scene clip passed to media-runner, got %q", sawComposeClipPath)
+	}
+
+	// 3. Scene clip endpoint serves the downloaded MP4 bytes
+	clipRes := client.ActingAs(&editor).Get("/api/v1/video-projects/" + projectID.String() + "/scenes/1/clip").AssertOK()
+	if clipRes.Body != string(fakeClipBytes) {
+		t.Fatalf("expected served scene clip to match Colab MP4 bytes (len %d vs %d)", len(clipRes.Body), len(fakeClipBytes))
 	}
 }

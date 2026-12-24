@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"uuid"
 
@@ -58,6 +59,7 @@ func (f *StorePlugin) Rules() validation.Rules {
 			models.DriverFFmpeg,
 			models.DriverOpenAssets,
 			models.DriverElevenLabs,
+			models.DriverColabVideo,
 			models.DriverHTTPWebhook,
 		)),
 		rule.Field(&f.EndpointURL, rule.Max(500), rule.Func(validatePluginEndpointRule)),
@@ -110,6 +112,21 @@ type RenderProjectInput struct {
 	Format            string  `json:"format"`
 	Tone              string  `json:"tone"`
 	RegenerateVisuals bool    `json:"regenerate_visuals"`
+}
+
+type GenerateSceneClipInput struct {
+	PluginID *string `json:"plugin_id"`
+	Format   string  `json:"format"`
+	Tone     string  `json:"tone"`
+	Prompt   string  `json:"prompt"`
+}
+
+func (f *GenerateSceneClipInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Format, rule.In("", "landscape", "vertical", "square")),
+		rule.Field(&f.Tone, rule.Max(60)),
+		rule.Field(&f.Prompt, rule.Max(1500)),
+	)
 }
 
 func (f *RenderProjectInput) Rules() validation.Rules {
@@ -458,6 +475,137 @@ func ServeMedia(r *web.Request) *web.Response {
 	return web.Download(target, name)
 }
 
+func ServeSceneClip(r *web.Request) *web.Response {
+	projID, err := uuid.Parse(r.PathValue("project"))
+	if err != nil {
+		return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Video project not found"})
+	}
+	sceneNum, err := strconv.Atoi(strings.TrimSpace(r.PathValue("scene")))
+	if err != nil || sceneNum < 1 {
+		return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Scene not found"})
+	}
+	user := models.CurrentUser(r)
+	proj, err := model.Query[models.VideoProject]().
+		WhereEq("id", projID).
+		WhereEq("tenant_id", user.TenantID).
+		First(r)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Video project not found"})
+		}
+		return web.Fail(err)
+	}
+	if sceneNum > len(proj.ShotPlan.V) {
+		return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Scene not found"})
+	}
+	clipRel := strings.TrimSpace(proj.ShotPlan.V[sceneNum-1].VisualClipPath)
+	if clipRel == "" {
+		return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Scene clip not generated yet"})
+	}
+
+	svc := services.From(r)
+	baseDir, err := filepath.Abs(svc.Settings.RenderArtifactsDir)
+	if err != nil {
+		return web.Fail(err)
+	}
+	target := filepath.Clean(filepath.Join(baseDir, strings.TrimPrefix(clipRel, "/")))
+	if !strings.HasPrefix(target, baseDir+string(filepath.Separator)) && target != baseDir {
+		return web.Fail(&web.Error{Status: http.StatusForbidden, Message: "Invalid scene clip path"})
+	}
+	if _, statErr := os.Stat(target); statErr != nil {
+		return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Scene clip file not found on disk"})
+	}
+	return web.Download(target, "scene_"+strconv.Itoa(sceneNum)+".mp4")
+}
+
+func GenerateSceneClip(r *web.Request) *web.Response {
+	if err := auth.Authorize(r, models.RequireEditor()); err != nil {
+		return web.Fail(err)
+	}
+	projID, err := uuid.Parse(r.PathValue("project"))
+	if err != nil {
+		return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Video project not found"})
+	}
+	sceneNum, err := strconv.Atoi(strings.TrimSpace(r.PathValue("scene")))
+	if err != nil || sceneNum < 1 {
+		return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Scene not found"})
+	}
+	var form GenerateSceneClipInput
+	if r.ContentLength > 0 {
+		if f, vErr := r.Validate[GenerateSceneClipInput](); vErr == nil {
+			form = f
+		} else {
+			return web.Fail(vErr)
+		}
+	}
+
+	user := models.CurrentUser(r)
+	proj, err := model.Query[models.VideoProject]().
+		WhereEq("id", projID).
+		WhereEq("tenant_id", user.TenantID).
+		First(r)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Video project not found"})
+		}
+		return web.Fail(err)
+	}
+	if sceneNum > len(proj.ShotPlan.V) {
+		return web.Fail(&web.Error{Status: http.StatusNotFound, Message: "Scene not found"})
+	}
+
+	var reqPID *uuid.UUID
+	if form.PluginID != nil && strings.TrimSpace(*form.PluginID) != "" {
+		if parsed, pErr := uuid.Parse(strings.TrimSpace(*form.PluginID)); pErr == nil {
+			reqPID = &parsed
+		}
+	}
+	plugin, pErr := pluginrt.ResolveForCategory(r, user.TenantID, reqPID, models.PluginCategoryVideoRenderer, models.DriverColabVideo)
+	if pErr != nil || plugin.Driver != models.DriverColabVideo {
+		return web.Fail(&web.Error{
+			Status:  http.StatusUnprocessableEntity,
+			Message: "Configure and enable Google Colab GPU Video Server in Plugins first.",
+		})
+	}
+
+	format := strings.TrimSpace(form.Format)
+	if format == "" {
+		format = "landscape"
+	}
+	tone := strings.TrimSpace(form.Tone)
+	if tone == "" {
+		tone = "cinematic"
+	}
+	pName := plugin.Slug
+	job, dedup, err := actions.EnqueueJob(r, actions.EnqueueInput{
+		TenantID:       user.TenantID,
+		CreatedBy:      user.Email,
+		JobType:        "colab_scene_clip",
+		EntityType:     "video_project",
+		EntityID:       proj.ID,
+		ProviderName:   &pName,
+		IdempotencyKey: r.Header.Get("Idempotency-Key"),
+		Payload: map[string]any{
+			"project_id":   proj.ID.String(),
+			"plugin_id":    plugin.ID.String(),
+			"scene_number": sceneNum,
+			"format":       format,
+			"tone":         tone,
+			"prompt":       strings.TrimSpace(form.Prompt),
+		},
+	})
+	if err != nil {
+		return web.Fail(err)
+	}
+	msg := "Generating Scene " + strconv.Itoa(sceneNum) + " clip on Colab GPU…"
+	if dedup {
+		msg = "Attached existing Colab clip job."
+	}
+	inertia.Flash(r, "status", msg)
+	inertia.Flash(r, "active_job_id", job.ID.String())
+	return web.Back()
+}
+
 func enqueueRenderProject(r *web.Request) (models.CreatorJob, bool, error) {
 	if err := auth.Authorize(r, models.RequireEditor()); err != nil {
 		return models.CreatorJob{}, false, err
@@ -612,9 +760,23 @@ func createPlugin(r *web.Request) (models.PublicPlugin, error) {
 			cfg["model_id"] = "eleven_multilingual_v2"
 		}
 	}
+	if form.Driver == models.DriverColabVideo {
+		norm := pluginrt.NormalizeColabVideoConfig(cfg)
+		cfg["model_name"] = norm.ModelName
+		cfg["num_frames"] = norm.NumFrames
+		cfg["fps"] = norm.FPS
+		cfg["num_inference_steps"] = norm.NumInferenceSteps
+		cfg["guidance_scale"] = norm.GuidanceScale
+		cfg["width"] = norm.Width
+		cfg["height"] = norm.Height
+		cfg["loop_mode"] = norm.LoopMode
+	}
 	caps := form.Capabilities
 	if len(caps) == 0 && form.Driver == models.DriverElevenLabs {
 		caps = []string{"neural_tts", "word_timestamps", "multilingual_v2", "custom_voices"}
+	}
+	if len(caps) == 0 && form.Driver == models.DriverColabVideo {
+		caps = []string{"colab_gpu", "hunyuan_video", "text_to_video", "scene_checkpointing", "captions_and_tts"}
 	}
 	if caps == nil {
 		caps = []string{}

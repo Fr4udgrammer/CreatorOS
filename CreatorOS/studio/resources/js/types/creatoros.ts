@@ -121,6 +121,11 @@ export interface ProductionShot {
     visual_tone?: string;
     visual_model?: string;
     visual_art_direction?: string;
+    visual_clip_path?: string;
+    visual_clip_prompt?: string;
+    visual_clip_model?: string;
+    visual_clip_format?: string;
+    visual_clip_updated_at?: string;
 }
 
 export interface QCReport {
@@ -242,7 +247,14 @@ export interface YouTubeVideo {
 
 export type PluginCategory = 'video_renderer' | 'research_enrichment' | 'asset_sourcing' | 'tts_voice' | 'post_publish';
 
-export type PluginDriver = 'hyperframes_brag' | 'yt_dlp' | 'ffmpeg' | 'open_assets' | 'elevenlabs' | 'http_webhook';
+export type PluginDriver =
+    | 'hyperframes_brag'
+    | 'yt_dlp'
+    | 'ffmpeg'
+    | 'open_assets'
+    | 'elevenlabs'
+    | 'colab_video'
+    | 'http_webhook';
 
 export interface PluginTemplate {
     slug: string;

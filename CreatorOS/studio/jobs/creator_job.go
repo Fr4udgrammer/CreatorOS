@@ -31,7 +31,7 @@ func (j RunCreatorJob) JobOptions() queue.Options {
 	tries := max(j.MaxAttempts, 6)
 	return queue.Options{
 		Tries:   tries,
-		Timeout: 12 * time.Minute,
+		Timeout: 45 * time.Minute,
 		Backoff: []time.Duration{15 * time.Second, 30 * time.Second},
 	}
 }
@@ -188,6 +188,8 @@ func (j RunCreatorJob) Handle(ctx context.Context) error {
 		runErr = executeProductionPlan(runCtx, job)
 	case "plugin_render":
 		runErr = executePluginRender(runCtx, job)
+	case "colab_scene_clip":
+		runErr = executeColabSceneClip(runCtx, job)
 	case "youtube_research_ingest":
 		runErr = executeYouTubeResearchIngest(runCtx, job)
 	case "youtube_publish":

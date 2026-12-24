@@ -125,6 +125,7 @@ const (
 	DriverFFmpeg          PluginDriver = "ffmpeg"
 	DriverOpenAssets      PluginDriver = "open_assets"
 	DriverElevenLabs      PluginDriver = "elevenlabs"
+	DriverColabVideo      PluginDriver = "colab_video"
 	DriverHTTPWebhook     PluginDriver = "http_webhook"
 )
 
@@ -195,6 +196,17 @@ var PluginCatalog = []PluginTemplate{
 		Capabilities:    []string{"neural_tts", "word_timestamps", "multilingual_v2", "custom_voices"},
 		OpenSourceRepo:  "",
 		RequiresSecret:  true,
+	},
+	{
+		Slug:            "colab-video-server",
+		Name:            "Google Colab GPU Video Server",
+		Category:        PluginCategoryVideoRenderer,
+		Driver:          DriverColabVideo,
+		Description:     "Generates real AI video clips per scene using your Drive-hosted local model (HunyuanVideo, Wan2.1, CogVideoX, LTX-Video) on a Google Colab GPU, then composites voiceover and karaoke captions via Media Runner.",
+		DefaultEndpoint: "",
+		Capabilities:    []string{"colab_gpu", "hunyuan_video", "text_to_video", "scene_checkpointing", "captions_and_tts"},
+		OpenSourceRepo:  "https://huggingface.co/hunyuanvideo-community/HunyuanVideo",
+		RequiresSecret:  false,
 	},
 	{
 		Slug:            "custom-http-plugin",

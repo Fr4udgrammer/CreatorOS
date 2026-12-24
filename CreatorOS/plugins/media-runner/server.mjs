@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { composeColabVideoProject } from './colab_compose.mjs';
 import { renderAnimatedProject } from './renderer.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -199,6 +200,9 @@ const server = http.createServer(async (req, res) => {
         if (!res.writableEnded) reqAbort.abort();
       });
 
+      if (urlPath.includes('/colab-video')) {
+        return sendJSON(res, 200, await composeColabVideoProject({ renderDir: RENDER_DIR, input, signal: reqAbort.signal }));
+      }
       if (urlPath.includes('/hyperframes')) {
         return sendJSON(res, 200, await handleHyperFrames(input, reqAbort.signal));
       }

@@ -212,7 +212,7 @@ SET status = CASE
         ELSE 'Worker restarted before job completed'
     END
 WHERE status = 'running'
-  AND (cancel_requested = TRUE OR started_at < CAST(? AS timestamptz))
+  AND (cancel_requested = TRUE OR COALESCE(NULLIF(payload->>'_heartbeat_at', '')::timestamptz, started_at) < CAST(? AS timestamptz))
 `, requeueAt, date.Now(ctx), cutoff)
 	if err != nil {
 		return 0, err

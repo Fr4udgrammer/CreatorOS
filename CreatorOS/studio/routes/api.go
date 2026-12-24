@@ -48,6 +48,7 @@ func API(route *routing.Router, cfg *config.Config) {
 	v1.Get("/ai-providers", providers.Index)
 	v1.Post("/ai-providers", providers.StoreAPI)
 	v1.Post("/ai-providers/models", providers.DiscoverModels)
+	v1.Post("/ai-providers/test", providers.TestDraft)
 	v1.Patch("/ai-providers/{provider}", providers.UpdateAPI)
 	v1.Delete("/ai-providers/{provider}", providers.DestroyAPI)
 	v1.Post("/ai-providers/{provider}/test", providers.Test)
@@ -83,6 +84,7 @@ func API(route *routing.Router, cfg *config.Config) {
 	v1.Get("/video-projects/{project}/manifest", production.ExportManifest)
 	v1.Post("/video-projects/{project}/render", plugins.RenderProjectAPI)
 	v1.Get("/video-projects/{project}/media", plugins.ServeMedia)
+	v1.Get("/video-projects/{project}/scenes/{scene}/clip", plugins.ServeSceneClip)
 	v1.Post("/video-projects/{project}/publish-youtube", youtube.PublishProjectAPI)
 	v1.Post("/webhooks/n8n", youtube.N8NWebhookAPI)
 

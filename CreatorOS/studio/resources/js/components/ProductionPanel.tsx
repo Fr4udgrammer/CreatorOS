@@ -76,10 +76,15 @@ export function ProductionPanel({
 
     const renderPlugins = plugins.filter((p) => p.category === 'video_renderer' && p.is_enabled);
     const ttsPlugins = plugins.filter((p) => p.category === 'tts_voice' && p.is_enabled);
+    const defaultRenderPlugin = renderPlugins.find((p) => p.is_default) ?? renderPlugins[0];
     const defaultTtsPlugin = ttsPlugins.find((p) => p.is_default) ?? ttsPlugins[0];
-    const [renderPluginId, setRenderPluginId] = useState<string>(renderPlugins[0]?.id ?? '');
+    const [renderPluginId, setRenderPluginId] = useState<string>(defaultRenderPlugin?.id ?? '');
     const [ttsPluginId, setTtsPluginId] = useState<string>(defaultTtsPlugin?.id ?? 'builtin');
     const [showRenderSettings, setShowRenderSettings] = useState(false);
+
+    const selectedRenderPlugin = renderPlugins.find((p) => p.id === renderPluginId) ?? renderPlugins[0];
+    const colabVideoPlugin = renderPlugins.find((p) => p.driver === 'colab_video') ?? null;
+    const isColabRender = selectedRenderPlugin?.driver === 'colab_video';
 
     const firstSavedVisual = (project?.shot_plan ?? []).find((s) => Boolean(s.visual_svg?.trim()));
     const initialFormat =
@@ -187,13 +192,19 @@ export function ProductionPanel({
     const coveragePct = shots.length > 0 ? Math.round((verifiedScenes.size / shots.length) * 100) : 0;
     const totalDurationSec = shots.reduce((sum, s) => sum + Math.max(1, s.duration_seconds || 0), 0);
 
-    const savedVisualsMatching = shots.filter(
-        (s) => Boolean(s.visual_svg?.trim()) && s.visual_format === renderFormat && s.visual_tone === renderTone,
+    const savedVisualsMatching = shots.filter((s) =>
+        isColabRender
+            ? Boolean(s.visual_clip_path?.trim()) && s.visual_clip_format === renderFormat
+            : Boolean(s.visual_svg?.trim()) && s.visual_format === renderFormat && s.visual_tone === renderTone,
     ).length;
-    const savedVisualsAny = shots.filter((s) => Boolean(s.visual_svg?.trim())).length;
+    const savedVisualsAny = shots.filter((s) =>
+        isColabRender ? Boolean(s.visual_clip_path?.trim()) : Boolean(s.visual_svg?.trim()),
+    ).length;
     const nextPendingScene =
-        shots.findIndex(
-            (s) => !s.visual_svg?.trim() || s.visual_format !== renderFormat || s.visual_tone !== renderTone,
+        shots.findIndex((s) =>
+            isColabRender
+                ? !s.visual_clip_path?.trim() || s.visual_clip_format !== renderFormat
+                : !s.visual_svg?.trim() || s.visual_format !== renderFormat || s.visual_tone !== renderTone,
         ) + 1;
     const isResumable = savedVisualsMatching > 0 && savedVisualsMatching < shots.length;
     const allVisualsSaved = shots.length > 0 && savedVisualsMatching === shots.length;
@@ -802,10 +813,16 @@ export function ProductionPanel({
                                             {isPending('render')
                                                 ? 'Queueing render…'
                                                 : isResumable
-                                                  ? `Continue Render (${savedVisualsMatching}/${shots.length} saved)`
-                                                  : project.output_path
-                                                    ? 'Re-render MP4'
-                                                    : 'Render Draft MP4'}
+                                                  ? isColabRender
+                                                      ? `Continue Colab Render (${savedVisualsMatching}/${shots.length} clips)`
+                                                      : `Continue Render (${savedVisualsMatching}/${shots.length} saved)`
+                                                  : isColabRender
+                                                    ? project.output_path
+                                                        ? 'Re-render with Colab GPU'
+                                                        : 'Render with Colab GPU'
+                                                    : project.output_path
+                                                      ? 'Re-render MP4'
+                                                      : 'Render Draft MP4'}
                                         </button>
                                         {(project.output_path || savedVisualsAny > 0) && (
                                             <button
@@ -815,10 +832,28 @@ export function ProductionPanel({
                                                 className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-[12px] font-semibold text-ink-secondary hover:border-forest hover:text-forest-dark disabled:opacity-60 max-sm:min-h-11"
                                             >
                                                 <Sparkles className="size-3.5" />
-                                                Regenerate AI Art
+                                                {isColabRender ? 'Regenerate Colab Clips' : 'Regenerate AI Art'}
                                             </button>
                                         )}
                                     </div>
+
+                                    {isColabRender && selectedRenderPlugin && (
+                                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-forest/25 bg-soft-forest/50 px-3 py-2 text-[11.5px] text-forest-dark">
+                                            <span>
+                                                Remote Colab GPU:{' '}
+                                                <strong className="font-mono">
+                                                    {typeof selectedRenderPlugin.config?.model_name === 'string' &&
+                                                    selectedRenderPlugin.config.model_name
+                                                        ? selectedRenderPlugin.config.model_name
+                                                        : 'HunyuanVideo'}
+                                                </strong>{' '}
+                                                · clips are saved after each scene so you can resume anytime.
+                                            </span>
+                                            <a href="/plugins" className="font-semibold underline hover:text-ink">
+                                                Update tunnel URL →
+                                            </a>
+                                        </div>
+                                    )}
 
                                     {showRenderSettings && (
                                         <div className="grid gap-3 rounded-lg border border-line bg-surface p-3 sm:grid-cols-2">
@@ -879,7 +914,7 @@ export function ProductionPanel({
                         <div className="space-y-1.5 rounded-lg border border-forest/25 bg-soft-forest/60 px-3 py-2.5 text-[12px] text-forest-dark">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="font-semibold">
-                                    Saved AI scene art checkpoint:{' '}
+                                    {isColabRender ? 'Saved Colab AI video clips: ' : 'Saved AI scene art checkpoint: '}
                                     <span className="font-mono tabular-nums">
                                         {savedVisualsMatching} / {shots.length}
                                     </span>{' '}
@@ -1158,9 +1193,11 @@ export function ProductionPanel({
                         const sceneNum = idx + 1;
                         const sceneAssets = assets.filter((a) => a.scene_number === sceneNum);
                         const safeSvg = sanitizeVisualSvg(shot.visual_svg);
+                        const hasColabClip = Boolean(shot.visual_clip_path?.trim());
                         const bgTop = shot.visual_bg_top || '#134e4a';
                         const bgBottom = shot.visual_bg_bottom || '#0f172a';
                         const isComposerOpen = openSceneComposer === sceneNum;
+                        const clipGenKey = `colab-clip-${sceneNum}`;
 
                         return (
                             <article
@@ -1174,14 +1211,24 @@ export function ProductionPanel({
                                         <div
                                             className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg border border-line bg-ink"
                                             style={
-                                                !safeSvg
+                                                !hasColabClip && !safeSvg
                                                     ? {
                                                           background: `linear-gradient(155deg, ${bgTop}, ${bgBottom})`,
                                                       }
                                                     : undefined
                                             }
                                         >
-                                            {safeSvg ? (
+                                            {hasColabClip ? (
+                                                <video
+                                                    key={shot.visual_clip_updated_at || shot.visual_clip_path}
+                                                    src={`/video-projects/${project.id}/scenes/${sceneNum}/clip?v=${encodeURIComponent(shot.visual_clip_updated_at || '')}`}
+                                                    muted
+                                                    loop
+                                                    autoPlay
+                                                    playsInline
+                                                    className="size-full object-cover"
+                                                />
+                                            ) : safeSvg ? (
                                                 <div
                                                     aria-label={`AI visual storyboard for Scene ${sceneNum}`}
                                                     className="size-full [&>svg]:size-full [&>svg]:object-cover"
@@ -1223,31 +1270,73 @@ export function ProductionPanel({
                                                 <span className="rounded bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
                                                     {formatAssetType(shot.suggested_asset_type)}
                                                 </span>
-                                                {safeSvg && (
+                                                {hasColabClip && (
+                                                    <span
+                                                        title={shot.visual_clip_model || 'Google Colab GPU'}
+                                                        className="rounded bg-soft-forest px-2 py-0.5 text-[11px] font-semibold text-forest-dark"
+                                                    >
+                                                        Colab clip ready
+                                                    </span>
+                                                )}
+                                                {!hasColabClip && safeSvg && (
                                                     <span className="rounded bg-soft-forest px-2 py-0.5 text-[11px] font-semibold text-forest-dark">
                                                         AI art ready
                                                     </span>
                                                 )}
                                             </div>
 
-                                            {canEdit && assetsEditable && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                        isComposerOpen && !editingAsset
-                                                            ? setOpenSceneComposer(null)
-                                                            : openAddAssetForScene(
-                                                                  sceneNum,
-                                                                  shot.suggested_asset_type,
-                                                                  shot.visual_brief,
-                                                              )
-                                                    }
-                                                    className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[12px] font-semibold text-forest hover:border-forest max-sm:min-h-11"
-                                                >
-                                                    <Plus className="size-3.5" />
-                                                    {isComposerOpen && !editingAsset ? 'Close form' : 'Add asset'}
-                                                </button>
-                                            )}
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                {canEdit && colabVideoPlugin && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={isPending(clipGenKey)}
+                                                        onClick={() =>
+                                                            router.post(
+                                                                `/video-projects/${project.id}/scenes/${sceneNum}/generate-clip`,
+                                                                {
+                                                                    plugin_id: colabVideoPlugin.id,
+                                                                    format: renderFormat,
+                                                                    tone: renderTone,
+                                                                },
+                                                                {
+                                                                    preserveScroll: true,
+                                                                    ...track(clipGenKey),
+                                                                },
+                                                            )
+                                                        }
+                                                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-forest/30 bg-soft-forest px-2.5 py-1.5 text-[12px] font-semibold text-forest-dark hover:bg-forest hover:text-white disabled:opacity-60 max-sm:min-h-11"
+                                                    >
+                                                        {isPending(clipGenKey) ? (
+                                                            <Loader2 className="size-3.5 animate-spin" />
+                                                        ) : (
+                                                            <Film className="size-3.5" />
+                                                        )}
+                                                        {isPending(clipGenKey)
+                                                            ? 'Queueing…'
+                                                            : hasColabClip
+                                                              ? 'Regenerate clip'
+                                                              : 'Generate clip'}
+                                                    </button>
+                                                )}
+                                                {canEdit && assetsEditable && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            isComposerOpen && !editingAsset
+                                                                ? setOpenSceneComposer(null)
+                                                                : openAddAssetForScene(
+                                                                      sceneNum,
+                                                                      shot.suggested_asset_type,
+                                                                      shot.visual_brief,
+                                                                  )
+                                                        }
+                                                        className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[12px] font-semibold text-forest hover:border-forest max-sm:min-h-11"
+                                                    >
+                                                        <Plus className="size-3.5" />
+                                                        {isComposerOpen && !editingAsset ? 'Close form' : 'Add asset'}
+                                                    </button>
+                                                )}
+                                            </div>
                                         </div>
 
                                         <p className="mt-1.5 text-[13px] leading-relaxed text-ink-secondary">
@@ -1448,8 +1537,16 @@ export function ProductionPanel({
             <ConfirmDialog
                 open={showNewArtConfirm}
                 tone="warning"
-                title="Regenerate AI artwork for all scenes?"
-                description={`This will overwrite ${savedVisualsAny} saved scene illustration(s) and spend AI generation quota for all ${shots.length} scenes.`}
+                title={
+                    isColabRender
+                        ? 'Regenerate Colab GPU video clips for all scenes?'
+                        : 'Regenerate AI artwork for all scenes?'
+                }
+                description={
+                    isColabRender
+                        ? `This will regenerate all ${shots.length} scene clips on your Google Colab GPU and overwrite ${savedVisualsAny} saved clip(s).`
+                        : `This will overwrite ${savedVisualsAny} saved scene illustration(s) and spend AI generation quota for all ${shots.length} scenes.`
+                }
                 confirmLabel={isPending('render-new-art') ? 'Queueing…' : 'Overwrite & regenerate'}
                 loading={isPending('render-new-art')}
                 onCancel={() => setShowNewArtConfirm(false)}

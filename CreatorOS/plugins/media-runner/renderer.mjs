@@ -13,10 +13,10 @@ const CHROME_PATH = process.env.CHROME_PATH || '/usr/bin/chromium-browser';
 const TTS_PYTHON = process.env.TTS_PYTHON || '/opt/tts-venv/bin/python';
 const TTS_SCRIPT = path.resolve('/app/tts.py');
 
-const FPS = 24;
+export const FPS = 24;
 const ENVELOPE_FPS = 20;
-const LEAD_IN_SEC = 0.35;
-const TAIL_OUT_SEC = 0.45;
+export const LEAD_IN_SEC = 0.35;
+export const TAIL_OUT_SEC = 0.45;
 const MAX_SCENES = 12;
 
 // Cap parallel Chromium workers to avoid OOM while saturating multi-core hosts.
@@ -38,7 +38,7 @@ function throwIfAborted(signal) {
   }
 }
 
-async function mapWithConcurrency(items, concurrency, fn) {
+export async function mapWithConcurrency(items, concurrency, fn) {
   const results = new Array(items.length);
   let nextIdx = 0;
   async function worker() {
@@ -52,7 +52,7 @@ async function mapWithConcurrency(items, concurrency, fn) {
   return results;
 }
 
-function formatSrtTime(sec) {
+export function formatSrtTime(sec) {
   const s = Math.max(0, sec);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -69,7 +69,7 @@ function cleanSpeechText(raw) {
     .trim();
 }
 
-function resolveSpokenScenes(script, rawShots) {
+export function resolveSpokenScenes(script, rawShots) {
   const shots = Array.isArray(rawShots) && rawShots.length > 0
     ? rawShots.slice(0, MAX_SCENES)
     : [{
@@ -146,7 +146,7 @@ function buildTTSCacheKey(text, voice, rate, pitch, ttsConfig) {
   return crypto.createHash('sha256').update(JSON.stringify(descriptor)).digest('hex').slice(0, 24);
 }
 
-async function synthesizeSceneVoiceCached(cacheDir, text, voice, rate, pitch, outMp3, outWordsJson, ttsConfig = null) {
+export async function synthesizeSceneVoiceCached(cacheDir, text, voice, rate, pitch, outMp3, outWordsJson, ttsConfig = null) {
   const useElevenLabs = ttsConfig?.provider === 'elevenlabs' && Boolean(ttsConfig?.api_key);
   const cacheKey = buildTTSCacheKey(text, voice, rate, pitch, ttsConfig);
   const cachedMp3 = path.join(cacheDir, `${cacheKey}.mp3`);
@@ -284,7 +284,7 @@ async function tryLoadVerifiedImage(assets, sceneNumber) {
   }
 }
 
-async function buildAmbientMusicBed(outWav, totalDuration, chord) {
+export async function buildAmbientMusicBed(outWav, totalDuration, chord) {
   const [f0, f1, f2, f3] = chord || [110, 130.81, 164.81, 196.0];
   const d = Math.max(2, totalDuration).toFixed(2);
   const fadeOut = Math.max(0.5, totalDuration - 2.4).toFixed(2);
@@ -303,7 +303,7 @@ async function buildAmbientMusicBed(outWav, totalDuration, chord) {
   );
 }
 
-async function buildTransitionWhoosh(outWav) {
+export async function buildTransitionWhoosh(outWav) {
   await execFileAsync(
     'ffmpeg',
     [
@@ -318,7 +318,7 @@ async function buildTransitionWhoosh(outWav) {
   );
 }
 
-async function masterAudioTrack({ outM4a, totalDuration, scenes, musicWav, whooshWav, workDir }) {
+export async function masterAudioTrack({ outM4a, totalDuration, scenes, musicWav, whooshWav, workDir }) {
   const inputs = ['-y', '-i', musicWav, '-i', whooshWav];
   const filterParts = [];
   const mixLabels = ['[0:a]'];

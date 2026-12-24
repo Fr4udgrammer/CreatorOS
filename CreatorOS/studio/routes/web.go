@@ -58,6 +58,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 	authed.Patch("/providers/{provider}", providers.Update)
 	authed.Delete("/providers/{provider}", providers.Destroy)
 	authed.Post("/providers/models", providers.DiscoverModels)
+	authed.Post("/providers/test", providers.TestDraft)
 	authed.Post("/providers/{provider}/test", providers.Test)
 
 	authed.Get("/topics/trending", topics.Trending)
@@ -93,6 +94,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 	authed.Get("/video-projects/{project}/manifest", production.ExportManifest)
 	authed.Post("/video-projects/{project}/render", plugins.RenderProject)
 	authed.Get("/video-projects/{project}/media", plugins.ServeMedia)
+	authed.Get("/video-projects/{project}/scenes/{scene}/clip", plugins.ServeSceneClip)
+	authed.Post("/video-projects/{project}/scenes/{scene}/generate-clip", plugins.GenerateSceneClip)
 	authed.Post("/video-projects/{project}/publish-youtube", youtube.PublishProject)
 
 	authed.Patch("/assets/{asset}", production.UpdateAsset)

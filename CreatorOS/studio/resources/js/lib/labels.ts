@@ -11,6 +11,8 @@ const JOB_TYPE_LABELS: Record<string, string> = {
     production_plan: 'Generate shot plan',
     video_render: 'Render draft video',
     render_video: 'Render draft video',
+    plugin_render: 'Render draft video',
+    colab_scene_clip: 'Generate Colab GPU scene clip',
     youtube_publish: 'Publish to YouTube',
     youtube_sync: 'Sync YouTube analytics',
     youtube_research_ingest: 'Import YouTube transcript',
@@ -27,6 +29,8 @@ const JOB_COMPLETION_LABELS: Record<string, string> = {
     production_plan: 'Scene-by-scene shot plan is ready.',
     video_render: 'Draft MP4 video finished rendering.',
     render_video: 'Draft MP4 video finished rendering.',
+    plugin_render: 'Draft MP4 video finished rendering.',
+    colab_scene_clip: 'Colab GPU scene clip is ready.',
     youtube_publish: 'Video upload sent to YouTube.',
     youtube_sync: 'YouTube channel analytics synced.',
     youtube_research_ingest: 'YouTube transcript imported into Research.',
@@ -49,6 +53,7 @@ const PLUGIN_DRIVER_LABELS: Record<PluginDriver, string> = {
     ffmpeg: 'FFmpeg Packager',
     open_assets: 'Open Media Search',
     elevenlabs: 'ElevenLabs Voice',
+    colab_video: 'Colab GPU Video',
     http_webhook: 'Custom Webhook',
 };
 
@@ -72,6 +77,11 @@ const CAPABILITY_LABELS: Record<string, string> = {
     pexels: 'Pexels Library',
     audio_mastering: 'Loudness Mastering',
     webhook: 'Custom Automation',
+    colab_gpu: 'Colab Cloud GPU',
+    hunyuan_video: 'HunyuanVideo / Diffusers',
+    text_to_video: 'Text-to-Video',
+    scene_checkpointing: 'Resume Checkpoints',
+    captions_and_tts: 'Voiceover + Captions',
 };
 
 export function formatJobType(jobType: string): string {

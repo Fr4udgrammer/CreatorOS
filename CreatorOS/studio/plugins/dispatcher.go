@@ -143,6 +143,9 @@ func HealthCheck(ctx context.Context, p models.Plugin) (map[string]any, error) {
 	if p.Driver == models.DriverElevenLabs {
 		return healthCheckElevenLabs(ctx, p, now, started)
 	}
+	if p.Driver == models.DriverColabVideo {
+		return healthCheckColabVideo(ctx, p, now, started)
+	}
 
 	cleanBase, err := ssrf.ValidateProviderBaseURL(p.EndpointURL)
 	if err != nil || cleanBase == "" {
@@ -150,7 +153,7 @@ func HealthCheck(ctx context.Context, p models.Plugin) (map[string]any, error) {
 	}
 
 	healthURL := strings.TrimRight(cleanBase, "/") + "/health"
-	req := httpclient.Timeout(12 * time.Second).AcceptJSON()
+	req := applyPluginTunnelHeaders(httpclient.Timeout(12*time.Second).AcceptJSON(), cleanBase)
 	if sec := ResolveSecret(ctx, p); sec != "" {
 		req = req.Token(sec)
 	}
@@ -334,11 +337,11 @@ func Execute(ctx context.Context, in ExecuteRequest) (ExecuteResult, error) {
 	}
 
 	execURL := strings.TrimRight(cleanBase, "/") + "/execute"
-	req := httpclient.Timeout(timeout).
+	req := applyPluginTunnelHeaders(httpclient.Timeout(timeout).
 		AcceptJSON().
 		Body(rawBody, "application/json").
 		Header("X-CreatorOS-Hook", in.Hook).
-		Header("X-CreatorOS-Tenant", in.TenantID.String())
+		Header("X-CreatorOS-Tenant", in.TenantID.String()), cleanBase)
 
 	if sec := ResolveSecret(ctx, in.Plugin); sec != "" {
 		req = req.Token(sec).Header("X-CreatorOS-Signature", signBody(sec, rawBody))
